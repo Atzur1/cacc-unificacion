@@ -1,5 +1,6 @@
-# Carpeta de trabajo que genera scripts/armar.ps1 (copias de los repos, logs, configuracion con claves)
+# Carpetas de trabajo que genera scripts/armar.ps1 (copias de los repos, logs, configuracion con claves)
 trabajo/
+trabajo-*/
 *.log
 log_*.txt
 resultado.txt
@@ -9,10 +10,14 @@ appsettings.Development.json
 appsettings.Local.json
 *.user
 .env
+docker/.env
 
-# Compilados
+# Compilados y dependencias
 bin/
 obj/
 .vs/
-
 node_modules/
+dist/
+
+# Resultados de las pruebas en navegador
+pruebas/navegador/capturas/

@@ -1,17 +1,17 @@
 <#
-  Arma el entorno de prueba de la unificacion desde cero:
-    1. copia tu repo y un clon del repo del otro equipo a la carpeta de trabajo (no los modifica),
-    2. aplica los parches de /parches,
-    3. crea la base de datos de prueba con el script de /base-de-datos y carga las cuentas de prueba,
-    4. escribe la configuracion (clave JWT compartida generada al azar, sin credenciales de correo),
-    5. compila las dos APIs.
-  Con -Iniciar tambien las levanta (Administrativo 5318, Deportivo 5319).
+  Arma el entorno de prueba de la unificacion desde cero, SIN modificar el codigo de ninguno de los dos portales:
+    1. copia el repo del Administrativo (nuestro) y un clon del repo del Deportivo (ellos, tal cual esta) a la carpeta de trabajo,
+    2. crea la base de datos de prueba y carga las cuentas de prueba,
+    3. escribe la configuracion (clave JWT compartida generada al azar, sin credenciales de correo),
+    4. compila las dos APIs y el gateway (y, con -ConFrontends, los dos frontends).
+  Con -Iniciar tambien lo levanta todo (Administrativo 5318, Deportivo 5319, gateway 5200 y, con -ConFrontends, el login unico en 4200).
 
   Uso:
-    .\scripts\armar.ps1 -RepoNuestro "C:\...\Sistema Administrativo - CACC" -RepoEllos "C:\...\App-Club-Atletico-Camioneros" -Recrear -Iniciar
+    .\scripts\armar.ps1 -RepoNuestro "C:\...\Sistema Administrativo - CACC" -RepoEllos "C:\...\App-Club-Atletico-Camioneros" -Recrear -ConFrontends -Iniciar
 
-  Requisitos: .NET SDK 9, sqlcmd, Git para Windows (se usa su patch.exe) y SQL Server local con autenticacion de Windows.
+  Requisitos: .NET SDK 9 o superior, sqlcmd y SQL Server local con autenticacion de Windows. Con -ConFrontends, tambien Node 20 o superior.
   La carpeta de trabajo (por defecto ..\trabajo) esta en .gitignore: se puede borrar cuando se quiera.
+  Los repos originales NO se tocan: todo ocurre en la carpeta de trabajo y en la base de prueba.
 #>
 param(
     [Parameter(Mandatory)][string]$RepoNuestro,
@@ -21,6 +21,8 @@ param(
     [string]$Base = 'ClubCamionerosUnificadaV2_Prueba',
     [switch]$Recrear,
     [switch]$Iniciar,
+    # Compila tambien los dos frontends (para probar en el navegador): el login unico (Angular nuestro) y el del Deportivo (sin modificar).
+    [switch]$ConFrontends,
     # Toma la seccion Email (SMTP) del appsettings.Development.json local de -RepoNuestro, para probar que los mails salgan de verdad.
     # Sin esto no hay credenciales de correo y los enlaces solo se escriben en el log.
     [switch]$ConCorreo
@@ -34,24 +36,22 @@ function Paso($m) { Write-Host "`n== $m" -ForegroundColor Cyan }
 
 # ---- 0. comprobaciones
 if (-not (Test-Path (Join-Path $RepoNuestro 'ApiGestion\ApiGestion.csproj'))) { Fallar "No encuentro ApiGestion\ApiGestion.csproj en -RepoNuestro ($RepoNuestro)." }
-if (-not (Test-Path (Join-Path $RepoEllos 'BackEnd\CACC.API\CACC.API.csproj'))) { Fallar "No encuentro BackEnd\CACC.API\CACC.API.csproj en -RepoEllos ($RepoEllos). Tiene que ser un clon de NejoCHZ/App-Club-Atletico-Camioneros (rama main)." }
-foreach ($c in 'dotnet', 'sqlcmd') { if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { Fallar "Falta '$c' en el PATH." } }
-$patch = (Get-Command patch -ErrorAction SilentlyContinue).Source
-if (-not $patch) {
-    $git = (Get-Command git -ErrorAction SilentlyContinue).Source
-    if ($git) { $cand = Join-Path (Split-Path (Split-Path $git)) 'usr\bin\patch.exe'; if (Test-Path $cand) { $patch = $cand } }
+if (-not (Test-Path (Join-Path $RepoNuestro 'ApiGestion\Controllers\IntegracionIngresosController.cs'))) {
+    Fallar "El repo del Administrativo no trae el endpoint de ingresos (IntegracionIngresosController). Usa main despues de aceptar el PR 'Ingreso al club decidido por el Administrativo'."
 }
-if (-not $patch) { Fallar "No encuentro patch.exe (viene con Git para Windows, en Git\usr\bin)." }
+if (-not (Test-Path (Join-Path $RepoEllos 'BackEnd\CACC.API\CACC.API.csproj'))) { Fallar "No encuentro BackEnd\CACC.API\CACC.API.csproj en -RepoEllos ($RepoEllos). Tiene que ser un clon del repo del Deportivo (se usa tal cual)." }
+foreach ($c in 'dotnet', 'sqlcmd') { if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { Fallar "Falta '$c' en el PATH." } }
+if ($ConFrontends -and -not (Get-Command npm -ErrorAction SilentlyContinue)) { Fallar "Con -ConFrontends hace falta Node (npm) en el PATH." }
 
 $versiones = Get-Content (Join-Path $raiz 'versiones.json') -Raw | ConvertFrom-Json
-Write-Host "Versiones esperadas -> nuestro: $($versiones.nuestro.commit) ($($versiones.nuestro.rama)) | ellos: $($versiones.ellos.commit) ($($versiones.ellos.rama))"
-Write-Host "Si los parches no aplican, es que alguno de los repos cambio desde esas versiones."
+Write-Host "Versiones con las que se probo -> nuestro: $($versiones.nuestro.commit) | ellos: $($versiones.ellos.commit)"
+Write-Host "Del Deportivo se usa el codigo que haya en -RepoEllos, sin cambios: si alguna prueba falla con otra version, esa version cambio un contrato."
 
 New-Item -ItemType Directory -Force $Destino | Out-Null
 $Destino = (Resolve-Path $Destino).Path
 $marca = Join-Path $Destino '.cacc-unificacion'
 
-# ---- 1. frenar APIs y limpiar la carpeta de trabajo (solo si es nuestra)
+# ---- 1. frenar todo y limpiar la carpeta de trabajo (solo si es nuestra)
 & (Join-Path $PSScriptRoot 'detener.ps1') | Out-Null
 if ((Get-ChildItem $Destino -Force | Measure-Object).Count -gt 0 -and -not (Test-Path $marca)) { Fallar "La carpeta $Destino no esta vacia y no es de este repo. Elegi otra con -Destino." }
 Paso "Copiando los repos a $Destino"
@@ -59,7 +59,7 @@ foreach ($d in 'nuestro', 'ellos') { $p = Join-Path $Destino $d; if (Test-Path $
 Set-Content $marca 'carpeta de trabajo de cacc-unificacion (se puede borrar)'
 
 function Copiar($origen, $destino, $extraXD = @()) {
-    robocopy $origen $destino /E /XD bin obj node_modules .git .vs @extraXD /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $origen $destino /E /XD bin obj node_modules .git .vs .angular dist .test-output @extraXD /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { Fallar "robocopy fallo copiando $origen" }
 }
 $n = Join-Path $Destino 'nuestro'
@@ -71,47 +71,12 @@ New-Item -ItemType Directory -Force (Join-Path $n 'frontend-cacc\public') | Out-
 Copy-Item (Join-Path $RepoNuestro 'frontend-cacc\public\cacc-email-header.jpg') (Join-Path $n 'frontend-cacc\public') -Force
 Remove-Item (Join-Path $n 'ApiGestion\appsettings.Development.json') -Force -ErrorAction SilentlyContinue   # trae credenciales reales
 Copiar (Join-Path $RepoEllos 'BackEnd') (Join-Path $Destino 'ellos\BackEnd')
-
-# ---- 1b. saltos de linea (codigo, documentos y configuracion): los parches estan en LF y sin BOM. Un clon en Windows puede traer CRLF o BOM:
-#          se normaliza la COPIA de trabajo (nunca tus repos). Se trabaja byte a byte (Latin-1), sin alterar acentos.
-Paso "Normalizando saltos de linea de la copia"
-$latin1 = [Text.Encoding]::GetEncoding(28591); $norm = 0
-Get-ChildItem $Destino -Recurse -File | Where-Object { $_.Extension -in '.cs', '.md', '.json' -and $_.FullName -notmatch '\\(bin|obj|node_modules|\.angular|dist)\\' } | ForEach-Object {
-    $b = [IO.File]::ReadAllBytes($_.FullName)
-    $t = $latin1.GetString($b)
-    $t2 = $t.Replace("`r`n", "`n")
-    if ($t2.Length -gt 0 -and $t2[0] -eq [char]0xEF -and $t2.StartsWith([string]([char]0xEF) + [char]0xBB + [char]0xBF)) { $t2 = $t2.Substring(3) }
-    if ($t2 -ne $t) { [IO.File]::WriteAllBytes($_.FullName, $latin1.GetBytes($t2)); $norm++ }
-}
-Write-Host "  $norm archivos normalizados."
-# ---- 2. parches
-Paso "Aplicando parches"
-function Aplicar($carpeta, $archivo) {
-    Push-Location $carpeta
-    try {
-        & $patch --binary -p1 -N -s -i $archivo
-        if ($LASTEXITCODE -ne 0) { Fallar "El parche $(Split-Path $archivo -Leaf) no aplica sobre $carpeta (codigo $LASTEXITCODE)." }
-    } finally { Pop-Location }
-    Write-Host "  OK $(Split-Path $archivo -Leaf)"
-}
-# Si el repo del Administrativo ya trae los cambios (rama feat/base-unificada o posterior), el parche no se aplica de nuevo.
-$yaAdaptado = (Select-String -Path (Join-Path $n 'DaoLibrary\AuthDao.cs') -Pattern 'FROM USUARIOS' -Quiet)
-if ($yaAdaptado) { Write-Host "  El repo del Administrativo ya esta adaptado a la base unificada: se omite nuestro.patch." }
-else { Aplicar $n (Join-Path $raiz 'parches\nuestro.patch') }
-# El parche definitivo (todo lo de docs/hallazgos-otro-equipo.md) reemplaza al provisorio: se aplica uno solo sobre el main del Deportivo.
-# Si el repo del Deportivo ya trae los cambios (rama feat/base-unificada o el main despues de aceptar el PR), el parche no se aplica de nuevo.
-$ellosYaAdaptado = Test-Path (Join-Path $Destino 'ellos\BackEnd\INTEGRACION_ADMINISTRATIVO.md')
-if ($ellosYaAdaptado) { Write-Host "  El repo del Deportivo ya esta adaptado a la base unificada: se omite el parche del Deportivo." }
-else {
-    $definitivo = Join-Path $raiz 'parches\ellos-definitivo.patch'
-    if (Test-Path $definitivo) { Aplicar (Join-Path $Destino 'ellos\BackEnd') $definitivo }
-    else { Aplicar (Join-Path $Destino 'ellos\BackEnd') (Join-Path $raiz 'parches\ellos-provisorio.patch') }
-    # Regla de nombres y apellidos (primera letra de cada palabra en mayuscula); va aparte porque se sumo despues del parche definitivo.
-    $nombres = Join-Path $raiz 'parches\ellos-nombres-backend.patch'
-    if (Test-Path $nombres) { Aplicar (Join-Path $Destino 'ellos\BackEnd') $nombres }
+if ($ConFrontends) {
+    Copiar (Join-Path $RepoNuestro 'frontend-cacc') (Join-Path $n 'frontend-cacc')
+    Copiar (Join-Path $RepoEllos 'FrontEnd') (Join-Path $Destino 'ellos\FrontEnd')
 }
 
-# ---- 3. configuracion (clave JWT compartida, aleatoria por armado)
+# ---- 2. configuracion (clave JWT compartida, aleatoria por armado)
 Paso "Escribiendo la configuracion"
 $bytes = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $clave = [Convert]::ToBase64String($bytes)
@@ -132,22 +97,21 @@ if ($ConCorreo) {
     $email['LogResetLink'] = $false  # con true la API NO envia: solo escribe el enlace en el log (modo sin correo)
     $cfgNuestro.Email = $email
 }
-$json = $cfgNuestro | ConvertTo-Json -Depth 5
-Set-Content (Join-Path $n 'ApiGestion\appsettings.Development.json') $json -Encoding UTF8
-$json2 = @{
+Set-Content (Join-Path $n 'ApiGestion\appsettings.Development.json') ($cfgNuestro | ConvertTo-Json -Depth 5) -Encoding UTF8
+# La API del Deportivo solo necesita la base y la misma clave: no sabe nada del Administrativo (de eso se ocupa el gateway).
+Set-Content (Join-Path $Destino 'ellos\BackEnd\CACC.API\appsettings.Development.json') (@{
     JwtSettings = @{ Key = $clave; Issuer = 'CACC-Unificado'; Audience = 'CACC-Unificado'; ExpirationMinutes = '60' }
     ConnectionStrings = @{ DefaultConnection = $cadena }
-    AdministrativoApi = @{ BaseUrl = 'http://localhost:5318'; TimeoutSegundos = '3' }
-} | ConvertTo-Json -Depth 5
-Set-Content (Join-Path $Destino 'ellos\BackEnd\CACC.API\appsettings.Development.json') $json2 -Encoding UTF8
-# Credencial de sistema de la API de integracion (HU-055): una clave al azar por armado, en la carpeta de trabajo (no se sube a git).
-# iniciar.ps1, manual.ps1 y probar.ps1 la leen y se la pasan a las dos APIs por variable de entorno.
+} | ConvertTo-Json -Depth 5) -Encoding UTF8
+# Credencial de sistema entre el gateway y el Administrativo (HU-055): una clave al azar por armado, en la carpeta de trabajo (no se sube a git).
 $bytesIntegracion = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytesIntegracion)
 Set-Content (Join-Path $Destino 'clave-integracion.txt') ([Convert]::ToBase64String($bytesIntegracion)) -Encoding ASCII
+# Lo que necesita el gateway (iniciar.ps1 lo pasa por variables de entorno).
+Set-Content (Join-Path $Destino 'config-gateway.json') (@{ Jwt = $clave; Issuer = 'CACC-Unificado'; Audience = 'CACC-Unificado'; Conexion = $cadena } | ConvertTo-Json) -Encoding ASCII
 if ($ConCorreo) { Write-Host "  Con correo real: la API envia los mails por SMTP con tu configuracion local (los enlaces tambien quedan en el log)." }
 else { Write-Host "  Sin credenciales de correo: los enlaces de activacion se escriben en el log de la API." }
 
-# ---- 4. base de datos
+# ---- 3. base de datos
 Paso "Creando la base $Base en $Servidor"
 $existe = (sqlcmd -S $Servidor -E -C -h -1 -W -Q "SET NOCOUNT ON; SELECT COUNT(*) FROM sys.databases WHERE name = N'$Base'") -join ''
 if ($existe.Trim() -ne '0') {
@@ -161,13 +125,34 @@ sqlcmd -S $Servidor -E -C -b -f 65001 -i $tmp | Out-Null
 if ($LASTEXITCODE -ne 0) { Fallar "Fallo el script de la base." }
 sqlcmd -S $Servidor -E -C -I -b -f 65001 -d $Base -i (Join-Path $raiz 'pruebas\seed_cuentas_prueba.sql') | Out-Null
 if ($LASTEXITCODE -ne 0) { Fallar "Fallo la carga de las cuentas de prueba." }
-Write-Host "  Base creada, con los catalogos y 4 cuentas de prueba."
+Write-Host "  Base creada, con los catalogos y las cuentas de prueba. Las migraciones posteriores las aplica la API del Administrativo al arrancar."
 
-# ---- 5. compilar
+# ---- 4. compilar
+# Ejecuta un comando de consola (dotnet, npm, npx) sin que sus avisos por stderr corten el script; devuelve su codigo de salida.
+function Correr($carpeta, [scriptblock]$comando) {
+    Push-Location $carpeta
+    try { $anterior = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; & $comando 2>&1 | Out-Null; return $LASTEXITCODE }
+    finally { $ErrorActionPreference = $anterior; Pop-Location }
+}
 Paso "Compilando"
-Push-Location $n; dotnet build ApiGestion\ApiGestion.csproj -v q --nologo | Select-String 'error|Compilaci|Build succeeded'; $c1 = $LASTEXITCODE; Pop-Location
-Push-Location (Join-Path $Destino 'ellos\BackEnd'); dotnet build CACC.API\CACC.API.csproj -v q --nologo | Select-String 'error|Compilaci|Build succeeded'; $c2 = $LASTEXITCODE; Pop-Location
-if ($c1 -ne 0 -or $c2 -ne 0) { Fallar "No compilo alguna de las APIs." }
+$piezas = @(
+    @{ N = 'API del Administrativo'; C = $n; B = { dotnet build ApiGestion\ApiGestion.csproj -v q --nologo } },
+    @{ N = 'API del Deportivo (sin modificar)'; C = (Join-Path $Destino 'ellos\BackEnd'); B = { dotnet build CACC.API\CACC.API.csproj -v q --nologo } },
+    @{ N = 'Gateway'; C = (Join-Path $raiz 'gateway\CaccGateway'); B = { dotnet build -v q --nologo } }
+)
+foreach ($pieza in $piezas) {
+    if ((Correr $pieza.C $pieza.B) -ne 0) { Fallar "No compilo: $($pieza.N)." }
+    Write-Host "  OK  $($pieza.N)"
+}
+if ($ConFrontends) {
+    Paso "Compilando el frontend del Deportivo (sin modificar) y preparando el del Administrativo"
+    $dep = Join-Path $Destino 'ellos\FrontEnd'
+    if ((Correr $dep { npm ci --no-audit --no-fund }) -ne 0) { Fallar "Fallo npm ci en el frontend del Deportivo." }
+    if ((Correr $dep { npx ng build }) -ne 0) { Fallar "No compilo el frontend del Deportivo." }
+    Write-Host "  OK  Frontend del Deportivo (sin modificar)"
+    if ((Correr (Join-Path $n 'frontend-cacc') { npm ci --no-audit --no-fund }) -ne 0) { Fallar "Fallo npm ci en el frontend del Administrativo." }
+    Write-Host "  OK  Frontend del Administrativo (dependencias)"
+}
 
-if ($Iniciar) { & (Join-Path $PSScriptRoot 'iniciar.ps1') -Destino $Destino }
-else { Write-Host "`nListo. Para levantar las APIs: .\scripts\iniciar.ps1   |   para probar: .\scripts\probar.ps1" -ForegroundColor Green }
+if ($Iniciar) { & (Join-Path $PSScriptRoot 'iniciar.ps1') -Destino $Destino -ConFrontends:$ConFrontends }
+else { Write-Host "`nListo. Para levantar todo: .\scripts\iniciar.ps1$(if ($ConFrontends) { ' -ConFrontends' })   |   para probar: .\scripts\probar.ps1" -ForegroundColor Green }

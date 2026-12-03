@@ -1,0 +1,118 @@
+# Unificacion de los dos portales: Administrativo (login unico) + Deportivo (sin modificar) detras de una puerta de entrada.
+#
+#   usuario ──► administrativo-front (nginx, login unico y Portal Administrativo) ──► administrativo-api
+#   usuario ──► gateway (Portal Deportivo)  ──► deportivo-api   (sin puertos publicados: solo el gateway llega)
+#                    └────────────────────────► administrativo-front ──► administrativo-api  (deuda, altas, bajas)
+#
+# Se publican SOLO dos puertos: el del frontend del Administrativo y el del gateway. La API del Deportivo y la del Administrativo
+# no tienen puertos publicados: sin pasar por el gateway nadie llega a las reglas del Administrativo ni se las puede saltear.
+#
+# Uso:  cp .env.example .env   (completar)   y   docker compose up -d --build
+# Perfil opcional "db-local": levanta un SQL Server de prueba (en produccion se usa la base del club).
+name: cacc-unificacion
+
+services:
+  # ---------- Portal Administrativo (nuestro repositorio) ----------
+  administrativo-api:
+    image: ${ADMINISTRATIVO_API_IMAGE:?Indique la imagen de la API del Administrativo (registro de nuestro GitLab)}
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__ConexionSQL: ${SQL_CONNECTION_STRING:?Falta SQL_CONNECTION_STRING}
+      Jwt__Key: ${JWT_KEY:?Falta JWT_KEY (la misma en los tres servicios, al menos 32 caracteres)}
+      Jwt__Issuer: ${JWT_ISSUER:-CACC-Unificado}
+      Jwt__Audience: ${JWT_AUDIENCE:-CACC-Unificado}
+      CredentialQr__HmacKey: ${CREDENTIAL_QR_HMAC_KEY:-}
+      Integracion__ClienteDeportivo__Clave: ${INTEGRACION_CLAVE:?Falta INTEGRACION_CLAVE (al menos 32 caracteres al azar)}
+      # Las migraciones se aplican como un paso aparte del despliegue (una sola vez), no al arrancar cada contenedor.
+      DatabaseMigrations__Enabled: ${APLICAR_MIGRACIONES:-false}
+      ForwardedHeaders__Enabled: "true"
+      Seguridad__PermitirHttpSinTls: ${PERMITIR_HTTP_SIN_TLS:-false}
+      Email__PublicBaseUrl: ${ADMIN_PUBLIC_URL:?Falta ADMIN_PUBLIC_URL}
+      Email__SmtpHost: ${SMTP_HOST:-}
+      Email__SmtpPort: ${SMTP_PORT:-587}
+      Email__EnableSsl: ${SMTP_ENABLE_SSL:-true}
+      Email__From: ${SMTP_FROM:-}
+      Email__Username: ${SMTP_USERNAME:-}
+      Email__Password: ${SMTP_PASSWORD:-}
+    networks:
+      app:
+        # El nginx del frontend nuestro busca la API con este nombre.
+        aliases: [backend]
+
+  administrativo-front:
+    # Se construye en el pipeline de NUESTRO repositorio con DEPORTIVO_URL = la direccion publica del gateway (DEPORTIVO_PUBLIC_URL).
+    image: ${ADMINISTRATIVO_FRONT_IMAGE:?Indique la imagen del frontend del Administrativo}
+    restart: unless-stopped
+    depends_on: [administrativo-api]
+    environment:
+      PUBLIC_SCHEME: ${PUBLIC_SCHEME:-https}
+    ports:
+      - "${ADMIN_BIND:-0.0.0.0}:${ADMIN_PORT:-8080}:80"
+    networks: [app]
+
+  # ---------- Portal Deportivo (repositorio de ellos, sin modificar) ----------
+  deportivo-api:
+    image: ${DEPORTIVO_API_IMAGE:?Indique la imagen de la API del Deportivo (registro de GitLab de ellos, con tag fijo)}
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_HTTP_PORTS: 8080
+      ConnectionStrings__DefaultConnection: ${SQL_CONNECTION_STRING_DEPORTIVO:-${SQL_CONNECTION_STRING}}
+      JwtSettings__Key: ${JWT_KEY}
+      JwtSettings__Issuer: ${JWT_ISSUER:-CACC-Unificado}
+      JwtSettings__Audience: ${JWT_AUDIENCE:-CACC-Unificado}
+      CredentialQr__HmacKey: ${CREDENTIAL_QR_HMAC_KEY:-}
+    # Sin "ports": solo el gateway puede llegar.
+    networks: [app]
+
+  # ---------- Puerta de entrada (este repositorio) ----------
+  gateway:
+    image: ${GATEWAY_IMAGE:-cacc-gateway:local}
+    build:
+      context: ../gateway/CaccGateway
+      dockerfile: ../../docker/gateway.Dockerfile
+      additional_contexts:
+        # Carpeta FrontEnd del repositorio de ellos, en el tag acordado. Local: ../trabajo-v2/ellos/FrontEnd.
+        # Desde su GitLab: https://gitlab.com/<grupo>/<repo>.git#<tag>:FrontEnd
+        deportivo_front: ${DEPORTIVO_FRONT_CONTEXT:?Indique de donde sale el FrontEnd del Deportivo}
+    restart: unless-stopped
+    depends_on: [deportivo-api, administrativo-front]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      JwtSettings__Key: ${JWT_KEY}
+      JwtSettings__Issuer: ${JWT_ISSUER:-CACC-Unificado}
+      JwtSettings__Audience: ${JWT_AUDIENCE:-CACC-Unificado}
+      ConnectionStrings__DefaultConnection: ${SQL_CONNECTION_STRING}
+      # A la API del Administrativo se llega a traves del nginx de su frontend: la API solo acepta HTTPS (o un proxy de confianza).
+      Gateway__AdministrativoApiUrl: http://administrativo-front
+      Gateway__DeportivoApiUrl: http://deportivo-api:8080
+      Gateway__AdministrativoFrontUrl: ${ADMIN_PUBLIC_URL}
+      Gateway__ClaveIntegracion: ${INTEGRACION_CLAVE}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    ports:
+      - "${GATEWAY_BIND:-0.0.0.0}:${GATEWAY_PORT:-8081}:8080"
+    networks: [app]
+
+  # ---------- Solo para probar en una maquina sin base ----------
+  db-local:
+    profiles: [db-local]
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${DB_LOCAL_PASSWORD:-Cambiar.Esta.Clave.123}
+    volumes:
+      - sql_data:/var/opt/mssql
+    networks: [app]
+
+volumes:
+  sql_data:
+
+networks:
+  app:

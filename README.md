@@ -1,66 +1,66 @@
 # cacc-unificacion
 
-Banco de pruebas de la **base de datos única** del Club Atlético Camioneros: la comparten el Portal Administrativo
-(este equipo) y el Portal Deportivo (NejoCHZ/App-Club-Atletico-Camioneros).
+Todo lo que une el **Portal Administrativo** (este equipo) con el **Portal Deportivo** (el otro equipo) para que funcionen como un solo sistema
+sobre **una base de datos única**.
 
-Este repo **no contiene el código de ninguno de los dos sistemas**. Guarda lo que hace falta para unirlos y probarlos:
+El código del Deportivo **se usa tal cual lo publican**: no se le aplican parches. Este repo **no contiene el código de ninguno de los dos sistemas**:
+guarda la puerta de entrada que los conecta y lo necesario para armarlos, desplegarlos y probarlos. Empezar por [`docs/arquitectura.md`](docs/arquitectura.md).
 
 | Carpeta | Qué hay |
 |---|---|
-| `base-de-datos/` | Script que crea la base unificada **vacía** (solo catálogos) y su contrato. |
-| `parches/` | Cambios que se aplican sobre cada repo: `nuestro.patch` (Portal Administrativo) y `ellos-provisorio.patch` (mínimo para poder probar el Deportivo). |
-| `pruebas/` | Pruebas de la base, cuentas de prueba y pruebas de integración entre las dos APIs. |
-| `scripts/` | `armar.ps1`, `iniciar.ps1`, `probar.ps1`, `detener.ps1`. |
-| `docs/` | Análisis, decisiones y hallazgos. Empezar por `docs/analisis-unificacion.md`. |
+| `gateway/` | La puerta de entrada del Deportivo (.NET 9 + YARP): login único, entrega de sesión, alta/baja/QR por las reglas del Administrativo. |
+| `docker/` | `docker-compose.yml`, `.env.example` y el `Dockerfile` del gateway. Ver [`docker/LEEME.md`](docker/LEEME.md). |
+| `scripts/` | `armar.ps1`, `iniciar.ps1`, `detener.ps1`, `probar.ps1`, `pruebas-del-proyecto.ps1`. (`anteriores/` = la forma vieja con parches.) |
+| `pruebas/` | Cuentas de prueba, `navegador/` (recorrido en Edge real) y pruebas de la base. |
+| `base-de-datos/` | Script que crea la base unificada vacía (catálogos) y su contrato. |
+| `docs/` | `arquitectura.md` es el documento vigente. El resto es análisis e historia (ver abajo). |
+| `parches/` | **Ya no se usa.** Solo historia en `anteriores/`. |
 | `versiones.json` | Con qué versión de cada repo se probó. |
 
-## Cómo se prueba (desde cero)
+## Probar todo en una máquina (desde cero)
 
-Requisitos: .NET SDK 9, `sqlcmd`, Git para Windows (se usa su `patch.exe`) y SQL Server local con autenticación de Windows.
+Requisitos: .NET SDK 9 o superior, `sqlcmd`, SQL Server local con autenticación de Windows, Node 20 o superior (para los frontends).
 
-1. Tené tu repo del Portal Administrativo y un **clon actualizado** del repo del otro equipo (rama `main`).
-2. Armar el entorno (copia los repos a `trabajo/`, aplica los parches, crea la base de prueba y compila):
+1. Tener el repo del Administrativo **con `main` actualizado** (debe incluir el PR "Ingreso al club decidido por el Administrativo") y un clon del repo del Deportivo, sin cambios.
+2. Armar y levantar (copia los repos a `trabajo/`, crea la base de prueba, compila y arranca; **no modifica** ninguno de tus repos):
    ```powershell
-   .\scripts\armar.ps1 -RepoNuestro "C:\ruta\Sistema Administrativo - CACC" -RepoEllos "C:\ruta\App-Club-Atletico-Camioneros" -Recrear -Iniciar
+   .\scripts\armar.ps1 -RepoNuestro "C:\ruta\Sistema Administrativo - CACC" -RepoEllos "C:\ruta\App-Club-Atletico-Camioneros" -Recrear -ConFrontends -Iniciar
    ```
-   Si tu SQL Server no es la instancia por defecto (por ejemplo SQL Express), agregá `-Servidor 'localhost\SQLEXPRESS'` (o el nombre de tu instancia) a `armar.ps1`, `iniciar.ps1` y `probar.ps1`;
-   por defecto usan `localhost`.
-   Qué versión del Deportivo usar: el clon de la rama `feat/base-unificada` del PR #22 (ya trae todo, el armado no aplica parches) o, mientras ese PR no esté
-   aceptado, un `main` del Deportivo al que apliquen los parches (se probaron sobre `afa4e60`; si el `main` cambió, los parches pueden no aplicar).
-3. Correr las pruebas:
+   Con SQL Express: agregá `-Servidor 'localhost\SQLEXPRESS'` (y `-Servidor` también en `probar.ps1`). Sin `-ConFrontends` no se compilan los frontends
+   (alcanza para probar las APIs y el gateway).
+3. Probar:
    ```powershell
-   .\scripts\probar.ps1
+   .\scripts\probar.ps1 -Base ClubCamionerosUnificadaV2_Prueba          # APIs + gateway (56 comprobaciones)
+   cd pruebas\navegador; npm ci; node recorrido.mjs                      # navegador real (Edge): login, portales, Deportivo
    ```
-4. Frenar las APIs: `.\scripts\detener.ps1`.
+   Esperá un minuto entre una y otra: la API limita los inicios de sesión a 10 por minuto por IP.
+4. Entrar a mano: <http://localhost:4200> (login único). Frenar todo: `.\scripts\detener.ps1`.
 
-Si el clon del Deportivo ya trae los cambios (la rama `feat/base-unificada` del PR #22, o su `main` después de aceptarlo), `armar.ps1` y `manual.ps1` lo detectan y no aplican de nuevo el parche del Deportivo.
+Puertos: login único 4200 · Administrativo 5318 · Deportivo (interno) 5319 · **gateway 5200**.
 
-Las pruebas del proyecto del Administrativo (`ApiGestion.Tests`, 415) contra la base unificada:
+Las pruebas del proyecto del Administrativo contra la base unificada:
 ```powershell
 .\scripts\pruebas-del-proyecto.ps1 -RepoNuestro "C:\ruta\Sistema Administrativo - CACC"
 ```
-
-Los repos originales **no se modifican**: todo ocurre en `trabajo/` (ignorada por git) y en la base `ClubCamionerosUnificadaV2_Prueba`.
-
-## Cómo leer el resultado
-
-- **PASA**: funciona.
-- **FALLA**: error nuestro o de la base; hay que arreglarlo.
-- **GAP**: problema conocido del código del otro equipo (`docs/hallazgos-otro-equipo.md`). No cuenta como falla; cuando
-  ellos apliquen su parche pasa solo a PASA. Es la forma de comprobar que lo arreglaron.
+(Una prueba de Reportes —`FixtureCeroUnaVariasFilas`— necesita al menos un jugador cargado en la base de pruebas y falla si no hay ninguno: no es de la unificación.)
 
 ## Cuentas de prueba (clave `Camioneros.Test.2026!`)
 
-| DNI | Quién | Alcance |
+| DNI | Quién | Adónde entra |
 |---|---|---|
-| 20111222 | SuperAdmin | Administrativo y Deportivo |
-| 30000003 | Médica | Solo Deportivo |
-| 30000004 | Director Técnico (categoría 3) | Solo Deportivo |
-| 30000002 | Ana, administrativa sin acceso aún | Se habilita en la prueba |
+| 20111222 | SuperAdmin | Elección de portales → Administrativo o Deportivo |
+| 30000005 | Administrador (rol de portal 2) | Directo al Administrativo; no entra al Deportivo |
+| 30000003 | Médica | Directo al Deportivo (`/medico`) |
+| 30000004 | Director Técnico (categoría 3) | Directo al Deportivo (`/dt`) |
+| 30000002 | Administrativa sin acceso aún | Se habilita en las pruebas del Administrativo |
 
-Son cuentas de una base local de pruebas; no existen en ningún entorno real.
+## Despliegue
 
-## Reglas de este repo
-- Sin secretos: ni claves de correo, ni cadenas de conexión reales, ni datos de personas reales. Las APIs de prueba usan una clave JWT generada al azar en cada armado.
-- La base unificada se entrega **vacía**. La carga de datos del club es una tarea aparte.
-- El código real de cada sistema se cambia en su propio repo (en una rama); acá solo viven los parches y las pruebas.
+Ambos equipos publican en su GitLab y se despliega con contenedores: ver [`docker/LEEME.md`](docker/LEEME.md) (qué se construye dónde, variables, orden de
+despliegue, fijar un tag por versión). **Antes de producción**: clave JWT nueva y compartida, SMTP, base, CORS/URLs públicas.
+
+## Documentos viejos en `docs/`
+
+`unificacion-diciembre-2026.md`, `parche-deportivo.md` y `anterior-README-con-parches.md` describen la forma anterior (con parches): quedan solo como historia.
+`analisis-unificacion.md`, `decisiones.md`, `hallazgos-otro-equipo.md` y `api-estado-deuda.md` siguen siendo útiles como contexto (algunos hallazgos se
+resuelven ahora en el gateway). Las guías en PDF/HTML son de la versión anterior.

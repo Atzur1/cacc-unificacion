@@ -1,0 +1,2272 @@
+diff --git a/src/app/app.routes.spec.ts b/src/app/app.routes.spec.ts
+--- a/src/app/app.routes.spec.ts
++++ b/src/app/app.routes.spec.ts
+@@ -1,4 +1,5 @@
+ import { routes } from './app.routes';
++import { volverALosPortalesGuard } from './core/auth/portales.guard';
+ import { MainLayout } from './layout/main-layout/main-layout';
+ import { ADMIN_ROUTES } from './routes/admin.routes';
+ import { MEDICO_ROUTES } from './routes/medico.routes';
+@@ -23,7 +24,7 @@
+     expect(deniedIndex).toBeLessThan(wildcardIndex);
+   });
+ 
+-  it('renders the protected portal selector outside MainLayout', async () => {
++  it('sends the protected portal selector route to the single selector of the Administrativo, outside MainLayout', () => {
+     const portalIndex = routes.findIndex((route) => route.path === 'admin/portales');
+     const adminIndex = routes.findIndex((route) => route.path === 'admin');
+     const route = routes[portalIndex];
+@@ -31,11 +32,10 @@
+     expect(portalIndex).toBeGreaterThanOrEqual(0);
+     expect(portalIndex).toBeLessThan(adminIndex);
+     expect(route.component).not.toBe(MainLayout);
+-    expect(route.loadComponent).toBeDefined();
++    expect(route.loadComponent).toBeUndefined();      // este portal no tiene selector propio
+     expect(route.canMatch?.length).toBeGreaterThan(0);
+-    expect(route.canActivate?.length).toBeGreaterThan(0);
++    expect(route.canActivate).toContain(volverALosPortalesGuard);
+     expect(route.data?.['roles']).toEqual(['admin']);
+-    expect((await (route.loadComponent!() as Promise<any>)).name).toMatch(/^SeleccionPortalComponent/);
+     expect(ADMIN_ROUTES.some((candidate) => candidate.path === 'portales')).toBeFalse();
+   });
+ 
+diff --git a/src/app/app.routes.ts b/src/app/app.routes.ts
+--- a/src/app/app.routes.ts
++++ b/src/app/app.routes.ts
+@@ -1,11 +1,13 @@
+ import { Routes } from '@angular/router';
+ import { roleGuard, roleMatchGuard } from './core/auth/auth.guard';
++import { volverALosPortalesGuard } from './core/auth/portales.guard';
+ import { MainLayout } from './layout/main-layout/main-layout';
+ 
+ export const routes: Routes = [
+   { path: '', redirectTo: 'login', pathMatch: 'full' },
+   { path: 'login', title: 'Iniciar sesión', loadComponent: () => import('./features/login/login.component').then((m) => m.LoginComponent) },
+-  { path: 'admin/portales', title: 'Portales', data: { roles: ['admin'] }, canMatch: [roleMatchGuard], canActivate: [roleGuard], loadComponent: () => import('./features/admin-seleccion-portales/seleccion-portal.component').then((m) => m.SeleccionPortalComponent) },
++  // La eleccion de portales es una sola y vive en el Portal Administrativo: esta ruta solo lleva hasta alla.
++  { path: 'admin/portales', title: 'Portales', data: { roles: ['admin'] }, canMatch: [roleMatchGuard], canActivate: [roleGuard, volverALosPortalesGuard], children: [] },
+   { path: 'admin', component: MainLayout, data: { roles: ['admin'] }, canMatch: [roleMatchGuard], canActivate: [roleGuard], loadChildren: () => import('./routes/admin.routes').then((m) => m.ADMIN_ROUTES) },
+   { path: 'coordinador', component: MainLayout, data: { roles: ['coordinador'] }, canMatch: [roleMatchGuard], canActivate: [roleGuard], loadChildren: () => import('./routes/coordinador.routes').then((m) => m.COORDINADOR_ROUTES) },
+   { path: 'medico', component: MainLayout, data: { roles: ['medico'] }, canMatch: [roleMatchGuard], canActivate: [roleGuard], loadChildren: () => import('./routes/medico.routes').then((m) => m.MEDICO_ROUTES) },
+diff --git a/src/app/core/auth/navegador.ts b/src/app/core/auth/navegador.ts
+--- a/src/app/core/auth/navegador.ts
++++ b/src/app/core/auth/navegador.ts
+@@ -0,0 +1,6 @@
++// Envoltura minima de la navegacion del navegador (otro sitio = navegacion completa, no del router). Permite probarla.
++export const navegador = {
++  irA: (url: string): void => {
++    if (typeof window !== 'undefined') window.location.replace(url);
++  }
++};
+diff --git a/src/app/core/auth/portales.config.ts b/src/app/core/auth/portales.config.ts
+--- a/src/app/core/auth/portales.config.ts
++++ b/src/app/core/auth/portales.config.ts
+@@ -0,0 +1,6 @@
++// Direcciones de los portales. El inicio de sesion y la eleccion de portales son unicos y viven en el Portal Administrativo:
++// este portal no tiene login ni selector propios. Cambiar las direcciones al publicar.
++export const PORTALES = {
++  administrativo: 'http://localhost:4200',
++  administrativoApi: 'http://localhost:5118/api'
++};
+diff --git a/src/app/core/auth/portales.guard.spec.ts b/src/app/core/auth/portales.guard.spec.ts
+--- a/src/app/core/auth/portales.guard.spec.ts
++++ b/src/app/core/auth/portales.guard.spec.ts
+@@ -0,0 +1,13 @@
++import { TestBed } from '@angular/core/testing';
++import { volverALosPortalesGuard } from './portales.guard';
++import { navegador } from './navegador';
++import { PORTALES } from './portales.config';
++
++describe('volverALosPortalesGuard', () => {
++  it('manda a la eleccion de portales del Portal Administrativo y no abre ninguna pantalla propia', () => {
++    const irA = spyOn(navegador, 'irA');
++    const resultado = TestBed.runInInjectionContext(() => volverALosPortalesGuard({} as never, {} as never));
++    expect(resultado).toBeFalse();
++    expect(irA).toHaveBeenCalledWith(`${PORTALES.administrativo}/portales`);
++  });
++});
+diff --git a/src/app/core/auth/portales.guard.ts b/src/app/core/auth/portales.guard.ts
+--- a/src/app/core/auth/portales.guard.ts
++++ b/src/app/core/auth/portales.guard.ts
+@@ -0,0 +1,9 @@
++import { CanActivateFn } from '@angular/router';
++import { PORTALES } from './portales.config';
++import { navegador } from './navegador';
++
++// Hay una sola eleccion de portales: la del Portal Administrativo. Todo "volver a portales" de este portal va para alla.
++export const volverALosPortalesGuard: CanActivateFn = () => {
++  navegador.irA(`${PORTALES.administrativo}/portales`);
++  return false;
++};
+diff --git a/src/app/core/auth/sso.spec.ts b/src/app/core/auth/sso.spec.ts
+--- a/src/app/core/auth/sso.spec.ts
++++ b/src/app/core/auth/sso.spec.ts
+@@ -0,0 +1,20 @@
++import { tokenDelFragmento } from './sso';
++
++describe('tokenDelFragmento', () => {
++  const token = 'aaa.bbb.ccc';
++
++  it('lee el token del fragmento', () => {
++    expect(tokenDelFragmento('#sso=' + token)).toBe(token);
++  });
++
++  it('acepta el fragmento sin la almohadilla y con otros parámetros', () => {
++    expect(tokenDelFragmento('x=1&sso=' + token)).toBe(token);
++  });
++
++  it('ignora lo que no parece un token', () => {
++    expect(tokenDelFragmento('')).toBeNull();
++    expect(tokenDelFragmento('#sso=')).toBeNull();
++    expect(tokenDelFragmento('#sso=abc')).toBeNull();
++    expect(tokenDelFragmento('#otro=' + token)).toBeNull();
++  });
++});
+diff --git a/src/app/core/auth/sso.ts b/src/app/core/auth/sso.ts
+--- a/src/app/core/auth/sso.ts
++++ b/src/app/core/auth/sso.ts
+@@ -0,0 +1,9 @@
++// El Portal Administrativo abre este portal con la sesión en el fragmento de la dirección (#sso=<token>). Va en el fragmento
++// y no en la query para que el token no viaje al servidor ni quede en sus registros.
++export const CLAVE_FRAGMENTO = 'sso';
++
++export function tokenDelFragmento(hash: string): string | null {
++  const texto = hash.startsWith('#') ? hash.slice(1) : hash;
++  const valor = new URLSearchParams(texto).get(CLAVE_FRAGMENTO);
++  return valor && valor.split('.').length === 3 ? valor : null;
++}
+diff --git a/src/app/features/admin-alta-jugador/admin-alta-jugador.component.html b/src/app/features/admin-alta-jugador/admin-alta-jugador.component.html
+--- a/src/app/features/admin-alta-jugador/admin-alta-jugador.component.html
++++ b/src/app/features/admin-alta-jugador/admin-alta-jugador.component.html
+@@ -97,6 +97,7 @@
+         <span>¡Jugador registrado y Código QR generado con éxito! Redirigiendo...</span>
+       </div>
+ 
++      <div *ngIf="avisoCargos" class="info-banner" role="status"><span class="banner-text">{{ avisoCargos }}</span></div>
+       <div *ngIf="errorGuardado" class="toast-error" role="alert">{{ errorGuardado }}</div>
+ 
+       <!-- Grilla de 2 Cards con distribución optimizada en 2 columnas -->
+@@ -111,21 +112,40 @@
+           </div>
+ 
+           <div class="card-body">
+-            <!-- DNI a lo ancho -->
+-            <div class="form-group">
+-              <label>DNI / Documento de Identidad <span class="required-asterisk">*</span></label>
+-              <input type="text" [(ngModel)]="dni" placeholder="Ej: 43123456" class="form-input" />
++            <!-- DNI y Género -->
++            <div class="form-row-2">
++              <div class="form-group">
++                <label>DNI / Documento de Identidad <span class="required-asterisk">*</span></label>
++                <input type="text" [(ngModel)]="dni" placeholder="Ej: 43123456" class="form-input" [class.form-control-invalid]="formularioEnviado && !dni.trim()" />
++                <span *ngIf="formularioEnviado && !dni.trim()" class="field-error" role="alert">Ingresá el DNI.</span>
++              </div>
++              <div class="form-group">
++                <label for="genero">Género <span class="required-asterisk">*</span></label>
++                <div class="select-wrapper">
++                  <select id="genero" name="genero" [(ngModel)]="genero" class="form-select" [class.form-control-invalid]="formularioEnviado && !genero" required>
++                    <option value="" disabled selected>Seleccionar género...</option>
++                    <option value="Masculino">Masculino</option>
++                    <option value="Femenino">Femenino</option>
++                  </select>
++                  <span class="select-arrow">
++                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#334155" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
++                  </span>
++                </div>
++                <span *ngIf="formularioEnviado && !genero" class="field-error" role="alert">Seleccioná el género: define el arancel que se le cobra.</span>
++              </div>
+             </div>
+ 
+             <!-- Nombre y Apellido -->
+             <div class="form-row-2">
+               <div class="form-group">
+                 <label>Nombre <span class="required-asterisk">*</span></label>
+-                <input type="text" [(ngModel)]="nombre" placeholder="Nombre" class="form-input" />
++                <input type="text" [(ngModel)]="nombre" placeholder="Nombre" class="form-input" [class.form-control-invalid]="formularioEnviado && !nombre.trim()" />
++                <span *ngIf="formularioEnviado && !nombre.trim()" class="field-error" role="alert">Ingresá el nombre.</span>
+               </div>
+               <div class="form-group">
+                 <label>Apellido <span class="required-asterisk">*</span></label>
+-                <input type="text" [(ngModel)]="apellido" placeholder="Apellido" class="form-input" />
++                <input type="text" [(ngModel)]="apellido" placeholder="Apellido" class="form-input" [class.form-control-invalid]="formularioEnviado && !apellido.trim()" />
++                <span *ngIf="formularioEnviado && !apellido.trim()" class="field-error" role="alert">Ingresá el apellido.</span>
+               </div>
+             </div>
+ 
+@@ -138,13 +158,15 @@
+                        (input)="onFechaNacimientoInput($event)"
+                        placeholder="dd/mm/aaaa"
+                        maxlength="10"
+-                       class="form-input" />
++                       class="form-input"
++                       [class.form-control-invalid]="formularioEnviado && !fechaNacimiento" />
++                <span *ngIf="formularioEnviado && !fechaNacimiento" class="field-error" role="alert">Ingresá la fecha de nacimiento.</span>
+               </div>
+ 
+               <div class="form-group">
+                 <label>Categoría Asignada <span class="required-asterisk">*</span></label>
+                 <div class="select-wrapper">
+-                  <select [(ngModel)]="categoria" class="form-select">
++                  <select [(ngModel)]="categoria" class="form-select" [class.form-control-invalid]="formularioEnviado && !categoria">
+                     <option value="" disabled selected>Seleccionar categoría...</option>
+                     <option *ngFor="let cat of categoriasList" [value]="cat.id">
+                       {{ cat.nombre }} ({{ cat.asociacion }})
+@@ -154,6 +176,7 @@
+                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#334155" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                   </span>
+                 </div>
++                <span *ngIf="formularioEnviado && !categoria" class="field-error" role="alert">Seleccioná una categoría.</span>
+               </div>
+             </div>
+ 
+diff --git a/src/app/features/admin-alta-jugador/admin-alta-jugador.component.spec.ts b/src/app/features/admin-alta-jugador/admin-alta-jugador.component.spec.ts
+--- a/src/app/features/admin-alta-jugador/admin-alta-jugador.component.spec.ts
++++ b/src/app/features/admin-alta-jugador/admin-alta-jugador.component.spec.ts
+@@ -1,104 +1,99 @@
+-import { provideHttpClient } from '@angular/common/http';
+-import { provideHttpClientTesting } from '@angular/common/http/testing';
+ import { TestBed } from '@angular/core/testing';
+-import { provideRouter, Router } from '@angular/router';
+-import { of } from 'rxjs';
+-import { AuthService } from '../../shared/services/auth.service';
+-import { JugadorService } from '../../shared/services/jugador.service';
++import { provideHttpClient } from '@angular/common/http';
++import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
++import { provideRouter } from '@angular/router';
+ import { AdminAltaJugadorComponent } from './admin-alta-jugador.component';
+ 
+-describe('AdminAltaJugadorComponent submission', () => {
+-  let crear: jasmine.Spy;
+-  let router: Router;
+-
+-  beforeEach(async () => {
+-    crear = jasmine.createSpy('crear').and.returnValue(of({
+-      idJugador: 77,
+-      id: 77,
+-      dni: '99000001',
+-      nombre: 'Jugador',
+-      apellido: 'Nuevo',
+-    }));
+-
+-    await TestBed.configureTestingModule({
+-      imports: [AdminAltaJugadorComponent],
+-      providers: [
+-        provideHttpClient(),
+-        provideHttpClientTesting(),
+-        provideRouter([]),
+-        { provide: JugadorService, useValue: { crear } },
+-        { provide: AuthService, useValue: { getToken: () => null, getRol: () => 'Administrador', logout: () => undefined } },
+-      ],
+-    }).compileComponents();
+-
+-    router = TestBed.inject(Router);
+-  });
+-
+-  it('does not submit the player again after a successful creation', () => {
+-    const component = TestBed.createComponent(AdminAltaJugadorComponent).componentInstance;
+-    component.dni = '99000001';
+-    component.nombre = 'Jugador';
+-    component.apellido = 'Nuevo';
+-    component.fechaNacimiento = '01/01/2000';
+-    component.categoria = 1;
+-    component.posicion = 'Defensor';
+-    component.esMenorDeEdad = false;
+-
+-    component.guardarYGenerarQR();
+-    component.guardarYGenerarQR();
+-
+-    expect(crear).toHaveBeenCalledTimes(1);
+-    expect(component.nuevoJugadorId).toBe(77);
+-  });
+-
+-  it('does not submit again even when a successful response omits the player id', () => {
+-    crear.and.returnValue(of({ dni: '99000001', nombre: 'Jugador', apellido: 'Nuevo' }));
+-    const component = TestBed.createComponent(AdminAltaJugadorComponent).componentInstance;
+-    component.dni = '99000001';
+-    component.nombre = 'Jugador';
+-    component.apellido = 'Nuevo';
+-    component.fechaNacimiento = '01/01/2000';
+-    component.categoria = 1;
+-    component.posicion = 'Defensor';
+-    component.esMenorDeEdad = false;
+-
+-    component.guardarYGenerarQR();
+-    component.guardarYGenerarQR();
+-
+-    expect(crear).toHaveBeenCalledTimes(1);
+-    expect(component.mensajeExito).toBeTrue();
+-  });
+-
+-  it('navigates to the created player when the credential popup is closed', () => {
+-    const component = TestBed.createComponent(AdminAltaJugadorComponent).componentInstance;
+-    const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+-    component.nuevoJugadorId = 77;
+-    component.mostrarPopupCredencial = true;
+-
+-    component.cerrarCredencial();
+-
+-    expect(component.mostrarPopupCredencial).toBeFalse();
+-    expect(navigate).toHaveBeenCalledOnceWith(['/admin/jugadores', 77]);
+-  });
+-
+-  it('does not submit when the player is entered as their own tutor', () => {
+-    const component = TestBed.createComponent(AdminAltaJugadorComponent).componentInstance;
+-    component.dni = '47.265.479';
+-    component.nombre = 'Jugador';
+-    component.apellido = 'Nuevo';
+-    component.fechaNacimiento = '01/01/2015';
+-    component.categoria = 1;
+-    component.posicion = 'Defensor';
+-    component.esMenorDeEdad = true;
+-    component.tutorDni = '47265479';
+-    component.tutorNombre = 'Tutor';
+-    component.tutorApellido = 'Inválido';
+-    component.tutorTelefono = '3510000000';
+-    component.tutorParentesco = 'Padre';
++const API_JUGADORES = '/api/jugadores';
++
++describe('AdminAltaJugadorComponent: validación del alta', () => {
++  beforeEach(() => {
++    localStorage.clear();
++    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
++  });
++
++  function crear() {
++    const fixture = TestBed.createComponent(AdminAltaJugadorComponent);
++    fixture.detectChanges();
++    const http = TestBed.inject(HttpTestingController);
++    http.match('/api/categorias');
++    return { fixture, componente: fixture.componentInstance, http };
++  }
++
++  function completar(c: AdminAltaJugadorComponent) {
++    c.dni = '41000001';
++    c.nombre = 'Juan';
++    c.apellido = 'Perez';
++    c.fechaNacimiento = '05/05/2010';
++    c.genero = 'Masculino';
++    c.categoria = 3;
++    c.posicion = 'Delantero';
++    c.esMenorDeEdad = false;
++  }
++
++  it('un alta incompleta dice qué campos faltan, sin cuadro del navegador y sin llamar a la API', () => {
++    const alerta = spyOn(window, 'alert');
++    const { componente, http } = crear();
++    componente.dni = '41000001';
++
++    componente.guardarYGenerarQR();
++
++    expect(alerta).not.toHaveBeenCalled();
++    for (const campo of ['Nombre', 'Apellido', 'Fecha de nacimiento', 'Género', 'Categoría', 'Posición']) {
++      expect(componente.errorGuardado).toContain(campo);
++    }
++    expect(componente.errorGuardado).not.toContain('DNI');
++    http.expectNone(API_JUGADORES);
++  });
++
++  it('marca en línea cada campo faltante', () => {
++    spyOn(window, 'alert');
++    const { fixture, componente } = crear();
++
++    componente.guardarYGenerarQR();
++    fixture.detectChanges();
++
++    const avisos = Array.from(fixture.nativeElement.querySelectorAll('.field-error') as NodeListOf<HTMLElement>).map((e) => e.textContent ?? '');
++    for (const texto of ['Ingresá el DNI', 'Ingresá el nombre', 'Ingresá el apellido', 'Ingresá la fecha de nacimiento', 'Seleccioná el género', 'Seleccioná una categoría', 'Seleccioná una posición']) {
++      expect(avisos.some((a) => a.includes(texto))).withContext(texto).toBeTrue();
++    }
++  });
++
++  it('un menor sin datos del tutor dice cuáles faltan, sin cuadro del navegador', () => {
++    const alerta = spyOn(window, 'alert');
++    const { componente, http } = crear();
++    completar(componente);
++    componente.esMenorDeEdad = true;
++
++    componente.guardarYGenerarQR();
++
++    expect(alerta).not.toHaveBeenCalled();
++    expect(componente.errorGuardado).toContain('tutor');
++    expect(componente.errorGuardado).toContain('teléfono');
++    http.expectNone(API_JUGADORES);
++  });
++
++  it('si el Portal Administrativo no generó los cargos, el alta queda hecha y se avisa', () => {
++    spyOn(window, 'alert');
++    const { componente, http } = crear();
++    completar(componente);
++
++    componente.guardarYGenerarQR();
++    http.expectOne(API_JUGADORES).flush({ dni: '41000001', nombre: 'Juan', apellido: 'Perez', cargosGenerados: false, avisoCargos: 'Aviso de cargos pendientes.' });
++
++    expect(componente.mensajeExito).toBeTrue();
++    expect(componente.avisoCargos).toBe('Aviso de cargos pendientes.');
++  });
++
++  it('si los cargos se generaron, no hay aviso', () => {
++    spyOn(window, 'alert');
++    const { componente, http } = crear();
++    completar(componente);
+ 
+-    component.guardarYGenerarQR();
++    componente.guardarYGenerarQR();
++    http.expectOne(API_JUGADORES).flush({ dni: '41000001', nombre: 'Juan', apellido: 'Perez', cargosGenerados: true, avisoCargos: null });
+ 
+-    expect(crear).not.toHaveBeenCalled();
+-    expect(component.errorGuardado).toContain('propio tutor');
++    expect(componente.mensajeExito).toBeTrue();
++    expect(componente.avisoCargos).toBe('');
+   });
+ });
+diff --git a/src/app/features/admin-alta-jugador/admin-alta-jugador.component.ts b/src/app/features/admin-alta-jugador/admin-alta-jugador.component.ts
+--- a/src/app/features/admin-alta-jugador/admin-alta-jugador.component.ts
++++ b/src/app/features/admin-alta-jugador/admin-alta-jugador.component.ts
+@@ -60,6 +60,8 @@
+   nombre = '';
+   apellido = '';
+   fechaNacimiento = '';
++  // Obligatorio: de el sale el arancel que se le cobra al jugador (cuota e inscripcion).
++  genero: 'Masculino' | 'Femenino' | '' = '';
+   categoria: number | '' = '';
+   posicion: PosicionJugador | string = '';
+   clubOrigen = '';
+@@ -81,6 +83,8 @@
+   guardando = false;
+   descargaCredencialEnCurso = false;
+   errorGuardado = '';
++  // Si el Portal Administrativo no pudo generar al momento la inscripción y la cuota, el alta igual queda hecha y se avisa.
++  avisoCargos = '';
+ 
+   mostrarPopupCredencial = false;
+ 
+@@ -214,13 +218,38 @@
+     });
+   }
+ 
++  camposFaltantesDelJugador(): string[] {
++    const faltan: string[] = [];
++    if (!this.dni.trim()) faltan.push('DNI');
++    if (!this.nombre.trim()) faltan.push('Nombre');
++    if (!this.apellido.trim()) faltan.push('Apellido');
++    if (!this.fechaNacimiento) faltan.push('Fecha de nacimiento');
++    if (!this.genero) faltan.push('Género');
++    if (!this.categoria) faltan.push('Categoría');
++    if (!this.posicion) faltan.push('Posición');
++    return faltan;
++  }
++
++  camposFaltantesDelTutor(): string[] {
++    const faltan: string[] = [];
++    if (!this.tutorDni.trim()) faltan.push('DNI');
++    if (!this.tutorNombre.trim()) faltan.push('nombre');
++    if (!this.tutorApellido.trim()) faltan.push('apellido');
++    if (!this.tutorTelefono.trim()) faltan.push('teléfono');
++    if (!this.tutorParentesco) faltan.push('parentesco');
++    if (this.tutorParentesco === 'OTRO' && !this.tutorParentescoOtro.trim()) faltan.push('especificar el parentesco');
++    return faltan;
++  }
++
+   guardarYGenerarQR(): void {
+     if (this.guardando || this.mensajeExito) return;
+     this.formularioEnviado = true;
+     this.errorGuardado = '';
++    this.avisoCargos = '';
+ 
+-    if (!this.dni.trim() || !this.nombre.trim() || !this.apellido.trim() || !this.fechaNacimiento || !this.categoria || !this.posicion) {
+-      alert('Por favor complete los campos obligatorios (*) del Jugador.');
++    const faltan = this.camposFaltantesDelJugador();
++    if (faltan.length > 0) {
++      this.errorGuardado = `Completá los campos obligatorios: ${faltan.join(', ')}.`;
+       return;
+     }
+ 
+@@ -231,12 +260,9 @@
+     }
+ 
+     if (this.esMenorDeEdad) {
+-      if (!this.tutorDni.trim() || !this.tutorNombre.trim() || !this.tutorApellido.trim() || !this.tutorTelefono.trim() || !this.tutorParentesco) {
+-        alert('Por ser menor de 18 años, debe completar los campos obligatorios (*) del Tutor Responsable.');
+-        return;
+-      }
+-      if (this.tutorParentesco === 'OTRO' && !this.tutorParentescoOtro.trim()) {
+-        alert('Por favor especifique el parentesco del tutor.');
++      const faltanDelTutor = this.camposFaltantesDelTutor();
++      if (faltanDelTutor.length > 0) {
++        this.errorGuardado = `Por ser menor de 18 años, completá los datos del tutor responsable: ${faltanDelTutor.join(', ')}.`;
+         return;
+       }
+       if (isSameDni(this.dni, this.tutorDni)) {
+@@ -252,6 +278,7 @@
+       nombre: this.nombre.trim(),
+       apellido: this.apellido.trim(),
+       fechaNacimiento: fechaNacimientoIso,
++      genero: this.genero,
+       categoria: this.categoria ? this.categoria.toString() : '',
+       posicion: this.posicion as any,
+       clubOrigen: this.clubOrigen?.trim() || null,
+@@ -274,6 +301,7 @@
+         this.nombre = jugador.nombre;
+         this.apellido = jugador.apellido;
+         this.mensajeExito = true;
++        this.avisoCargos = (jugador as { avisoCargos?: string | null }).avisoCargos ?? '';
+         this.mostrarPopupCredencial = true;
+         this.guardando = false;
+       },
+diff --git a/src/app/features/admin-home/admin-home.component.css b/src/app/features/admin-home/admin-home.component.css
+--- a/src/app/features/admin-home/admin-home.component.css
++++ b/src/app/features/admin-home/admin-home.component.css
+@@ -617,6 +617,19 @@
+   border-color: #D97706;
+ }
+ 
++.badge-sin-verificar {
++  background-color: #F1F5F9;
++  color: #475569;
++  border-color: #94A3B8;
++  border-style: dashed;
++}
++
++.badge-baja {
++  background-color: #E5E7EB;
++  color: #1F2937;
++  border-color: #6B7280;
++}
++
+ /* Botones y mensajes de Tutor */
+ .btn-action-tutor {
+   display: inline-flex;
+diff --git a/src/app/features/admin-home/admin-home.component.ts b/src/app/features/admin-home/admin-home.component.ts
+--- a/src/app/features/admin-home/admin-home.component.ts
++++ b/src/app/features/admin-home/admin-home.component.ts
+@@ -5,6 +5,7 @@
+ import { HttpClient } from '@angular/common/http';
+ import { AuthService } from '../../shared/services/auth.service';
+ import { categoryNavLabel, normalizeRole } from '../../core/auth/roles';
++import { badgeClassDeEstadoCuota, prioridadDeEstadoCuota } from '../../shared/estado-cuota';
+ import { PortalAccessService } from '../../shared/auth/portal-access.service';
+ import { playerPositionLabel } from '../../shared/utils/player-position';
+ 
+@@ -23,7 +24,7 @@
+   categoria: string;
+   posicion: string;
+   fechaNacimiento: string;
+-  estadoCuota: 'AL DÍA' | 'PENDIENTE' | 'ADEUDA' | 'INHABILITADO' | string;
++  estadoCuota: 'AL DÍA' | 'SOLO ENTRENAMIENTOS' | 'INHABILITADO' | 'BAJA' | 'SIN VERIFICAR' | string;
+   tutor?: TutorInfo | null;
+ }
+ 
+@@ -199,11 +200,7 @@
+   }
+ 
+   private getPrioridadEstadoCuota(estado: string): number {
+-    const e = (estado || '').trim().toUpperCase();
+-    if (e.includes('INHABILITADO') || e.includes('ADEUDA')) return 1;
+-    if (e.includes('PENDIENTE')) return 2;
+-    if (e.includes('AL DÍA') || e.includes('AL DIA')) return 3;
+-    return 4;
++    return prioridadDeEstadoCuota(estado);
+   }
+ 
+   getCategoriasList(categoriaStr: string): string[] {
+@@ -292,11 +289,7 @@
+   }
+ 
+   getBadgeClass(estado: Player['estadoCuota']): string {
+-    const e = (estado || '').toUpperCase();
+-    if (e.includes('AL DÍA') || e.includes('AL DIA')) return 'badge-aldia';
+-    if (e.includes('PENDIENTE')) return 'badge-pendiente';
+-    if (e.includes('ADEUDA') || e.includes('INHABILITADO')) return 'badge-adeuda';
+-    return '';
++    return badgeClassDeEstadoCuota(estado);
+   }
+ 
+   cerrarSesion(): void {
+diff --git a/src/app/features/admin-lista-jugadores/admin-lista-jugadores.css b/src/app/features/admin-lista-jugadores/admin-lista-jugadores.css
+--- a/src/app/features/admin-lista-jugadores/admin-lista-jugadores.css
++++ b/src/app/features/admin-lista-jugadores/admin-lista-jugadores.css
+@@ -596,6 +596,19 @@
+   border-color: #D97706;
+ }
+ 
++.badge-sin-verificar {
++  background-color: #F1F5F9;
++  color: #475569;
++  border-color: #94A3B8;
++  border-style: dashed;
++}
++
++.badge-baja {
++  background-color: #E5E7EB;
++  color: #1F2937;
++  border-color: #6B7280;
++}
++
+ /* Contenedor de Botones de Acción */
+ .actions-wrapper {
+   display: flex;
+diff --git a/src/app/features/admin-lista-jugadores/admin-lista-jugadores.html b/src/app/features/admin-lista-jugadores/admin-lista-jugadores.html
+--- a/src/app/features/admin-lista-jugadores/admin-lista-jugadores.html
++++ b/src/app/features/admin-lista-jugadores/admin-lista-jugadores.html
+@@ -156,11 +156,11 @@
+ 
+       <div class="popup-body">
+         <p class="delete-msg">
+-          ¿Estás seguro de que deseás eliminar permanentemente al jugador
++          ¿Estás seguro de que deseás eliminar al jugador
+           <strong>{{ jugadorAEliminar?.nombreCompleto }}</strong> (DNI: {{ jugadorAEliminar?.dni }})?
+         </p>
+         <p class="delete-warning-note">
+-          Esta acción removerá su historial deportivo, ficha médica, asistencias y pagos asociados en la base de datos.
++          Si no tiene cuotas, pagos, descuentos, asistencias ni datos en la ficha médica, se elimina por completo y su DNI queda libre para volver a darlo de alta. Si tiene alguno (aunque sea una cuota pendiente), se lo da de baja y se conserva todo, incluida su deuda.
+         </p>
+       </div>
+ 
+diff --git a/src/app/features/admin-lista-jugadores/admin-lista-jugadores.ts b/src/app/features/admin-lista-jugadores/admin-lista-jugadores.ts
+--- a/src/app/features/admin-lista-jugadores/admin-lista-jugadores.ts
++++ b/src/app/features/admin-lista-jugadores/admin-lista-jugadores.ts
+@@ -5,6 +5,7 @@
+ import { HttpClient } from '@angular/common/http';
+ import { AuthService } from '../../shared/services/auth.service';
+ import { PortalAccessService } from '../../shared/auth/portal-access.service';
++import { badgeClassDeEstadoCuota } from '../../shared/estado-cuota';
+ import { playerPositionLabel } from '../../shared/utils/player-position';
+ 
+ export interface TutorInfo {
+@@ -23,7 +24,7 @@
+   categoria: string;
+   posicionCancha: string;
+   fechaNacimiento: string;
+-  estadoCuota: 'AL DÍA' | 'PENDIENTE' | 'ADEUDA' | string;
++  estadoCuota: 'AL DÍA' | 'SOLO ENTRENAMIENTOS' | 'INHABILITADO' | 'BAJA' | 'SIN VERIFICAR' | string;
+   tutor?: TutorInfo | null;
+ }
+ 
+@@ -401,11 +402,7 @@
+   }
+ 
+   getBadgeClass(estado: Player['estadoCuota']): string {
+-    const e = (estado || '').toUpperCase();
+-    if (e.includes('AL DÍA') || e.includes('AL DIA')) return 'badge-aldia';
+-    if (e.includes('PENDIENTE')) return 'badge-pendiente';
+-    if (e.includes('ADEUDA') || e.includes('INHABILITADO')) return 'badge-adeuda';
+-    return '';
++    return badgeClassDeEstadoCuota(estado);
+   }
+ 
+   cerrarSesion(): void {
+diff --git a/src/app/features/admin-seleccion-portales/seleccion-portal.component.css b/src/app/features/admin-seleccion-portales/seleccion-portal.component.css
+--- a/src/app/features/admin-seleccion-portales/seleccion-portal.component.css
++++ b/src/app/features/admin-seleccion-portales/seleccion-portal.component.css
+@@ -1,184 +0,0 @@
+-@media (min-width: 768px) {/* Layout Principal */
+-.portal-layout {
+-  display: flex;
+-  flex-direction: column;
+-  min-height: 100vh;
+-  background-color: #014322; /* Verde oscuro del fondo */
+-  background-image: linear-gradient(135deg, #013a1d 0%, #02592d 100%);
+-  font-family: 'Segoe UI', sans-serif;
+-  color: #FFFFFF;
+-  padding: 0 40px;
+-}
+-
+-/* Encabezado */
+-.portal-header {
+-  display: flex;
+-  justify-content: space-between;
+-  align-items: center;
+-  padding: 30px 0;
+-}
+-
+-.logo-container {
+-  display: flex;
+-  align-items: center;
+-  gap: 15px;
+-}
+-
+-.logo {
+-  width: 40px;
+-  height: auto;
+-}
+-
+-.club-name {
+-  font-weight: 600;
+-  font-size: 16px;
+-  letter-spacing: 0.5px;
+-}
+-
+-.btn-logout {
+-  display: flex;
+-  align-items: center;
+-  gap: 8px;
+-  background: transparent;
+-  border: 1px solid rgba(255, 255, 255, 0.4);
+-  color: #FFFFFF;
+-  padding: 8px 16px;
+-  border-radius: 8px;
+-  cursor: pointer;
+-  font-size: 14px;
+-  transition: background 0.2s ease;
+-}
+-
+-  .btn-logout:hover {
+-    background: rgba(255, 255, 255, 0.1);
+-  }
+-
+-/* Contenido Central */
+-.portal-main {
+-  flex: 1;
+-  display: flex;
+-  flex-direction: column;
+-  align-items: center;
+-  justify-content: center;
+-  padding-bottom: 40px;
+-}
+-
+-.main-title {
+-  font-size: 32px;
+-  font-weight: 700;
+-  margin-bottom: 40px;
+-  color: #FFFFFF;
+-  text-shadow: 0px 2px 4px rgba(0,0,0,0.3);
+-}
+-
+-/* Contenedor de Tarjetas */
+-.cards-container {
+-  display: flex;
+-  flex-direction: row;
+-  gap: 30px;
+-  justify-content: center;
+-  flex-wrap: wrap;
+-  max-width: 1200px;
+-}
+-
+-/* Tarjeta Individual */
+-.portal-card {
+-  background: #F8F9FA;
+-  border-radius: 16px;
+-  padding: 32px;
+-  width: 340px;
+-  display: flex;
+-  flex-direction: column;
+-  box-shadow: 0px 10px 30px rgba(0, 0, 0, 0.25);
+-  color: #333333;
+-}
+-
+-  .portal-card h2 {
+-    font-size: 22px;
+-    font-weight: 700;
+-    color: #111827;
+-    margin: 0 0 12px 0;
+-  }
+-
+-  .portal-card p {
+-    font-size: 14px;
+-    line-height: 1.5;
+-    color: #6B7280;
+-    margin: 0 0 24px 0;
+-    flex-grow: 1;
+-  }
+-
+-/* Grilla de Etiquetas (Features) */
+-.tags-grid {
+-  display: grid;
+-  grid-template-columns: 1fr 1fr;
+-  gap: 10px;
+-  margin-bottom: 24px;
+-}
+-
+-.tag {
+-  background: #F0FDF4;
+-  border: 1px solid #D1FAE5;
+-  color: #065F46;
+-  font-size: 12px;
+-  font-weight: 500;
+-  padding: 8px;
+-  border-radius: 6px;
+-  display: flex;
+-  align-items: center;
+-  gap: 6px;
+-}
+-
+-  .tag::before {
+-    content: '✓'; /* Espacio para el ícono de Angular/SVG */
+-    color: #059669;
+-    font-weight: bold;
+-  }
+-
+-/* Botón de Ingreso */
+-.btn-enter {
+-  background: #007A3D;
+-  color: #FFFFFF;
+-  border: none;
+-  border-radius: 8px;
+-  padding: 12px 0;
+-  font-size: 14px;
+-  font-weight: 700;
+-  cursor: pointer;
+-  transition: background 0.2s ease, transform 0.1s ease;
+-  width: 100%;
+-}
+-
+-  .btn-enter:hover {
+-    background: #006030;
+-  }
+-
+-  .btn-enter:active {
+-    transform: scale(0.98);
+-  }
+-
+-/* Pie de página */
+-.portal-footer {
+-  text-align: center;
+-  padding: 20px 0;
+-  font-size: 12px;
+-  color: rgba(255, 255, 255, 0.6);
+-}
+-}
+-@media (max-width: 767px) {:host{display:block;min-height:100%;color:var(--cacc-text,#252525);background:#fff}.cacc-layout{display:block;width:100%;height:auto;min-height:0;overflow:visible;background:#fff}.cacc-layout>.sidebar,.cacc-layout>.main-wrapper>.top-header{display:none}.cacc-layout>.main-wrapper{display:block;width:100%;height:auto;min-height:0;overflow:visible}.content-body,.role-content,.feature-page,.profile-page,.roster-page,.medical-page{display:block;width:100%;max-width:none;min-height:0;margin:0;padding:16px;background:#fff;overflow:visible}h1,.page-section-title{margin:0 0 14px;font-size:18px;line-height:1.25}h2{font-size:16px}.table-card,.card-col,.panel,.form-card,.filter-bar-card,.manager,.profile-card,.medical-card{width:100%;min-width:0;margin:0 0 12px;padding:12px;background:#fff;border:1px solid var(--cacc-line,#dfe4e2);border-radius:10px;box-shadow:none}.table-controls,.filter-left-group,.filters-row,.form-row,.button-row,.actions,.manager,.page-header{display:flex;flex-direction:column;align-items:stretch;gap:10px}.search-box,.search-field,.select-box,.form-group,label{width:100%;max-width:none;min-width:0}input,select,textarea,.search-input,.form-input{width:100%;min-width:0;min-height:42px;padding:9px 12px;border:1px solid #aeb4b1;border-radius:8px;background:#fff;font-size:14px}.search-input{padding-left:42px}.kpi-cards-grid,.kpi-row,.stats-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 16px}.kpi-card{min-width:0;min-height:76px;padding:14px;border:1px solid var(--cacc-line,#dfe4e2);border-radius:11px;background:#fff;box-shadow:none}.kpi-value{font-size:24px}.kpi-card:nth-child(n+3){display:none}.table-responsive{overflow:visible;border:0}.cacc-table,table{display:block;width:100%;table-layout:auto}.cacc-table thead,table thead{display:none}.cacc-table tbody,table tbody{display:grid;gap:8px}.cacc-table tr,table tr{display:grid;grid-template-columns:auto 1fr auto;gap:5px 10px;padding:10px 12px;border:1px solid var(--cacc-line,#dfe4e2);border-radius:9px;background:#fff}.cacc-table td,table td{display:block;width:auto;padding:0;border:0;white-space:normal;font-size:12px}.cacc-table td:first-child,table td:first-child{grid-row:1/span 2;align-self:center}.cacc-table td:nth-child(2),table td:nth-child(2){font-size:14px;font-weight:800}.cacc-table td:last-child,table td:last-child{grid-column:1/-1}.ficha-3cols-layout,.info-grid,.profile-grid,.form-grid,.record-card,.partido-form-grid{display:grid;grid-template-columns:1fr;gap:12px}.profile-header{display:grid;grid-template-columns:58px 1fr;gap:12px;margin:0 0 12px;padding:16px;border:1px solid var(--cacc-line,#dfe4e2);border-radius:10px;background:linear-gradient(var(--cacc-mint,#e5f4ed) 0 55%,#fff 55%)}.profile-header .actions{grid-column:1/-1}.avatar,.big-avatar-circle{width:58px;height:58px}.info-grid dl div,dl div{display:grid;grid-template-columns:minmax(90px,.8fr) 1.2fr;gap:8px;padding:5px 0}dt{font-size:12px;color:var(--cacc-muted,#7a7d7c)}dd{margin:0;font-size:12px;text-align:right}.history-table,.partidos-table{display:table;font-size:10px}.history-table thead,.partidos-table thead{display:table-header-group}.history-table tbody,.partidos-table tbody{display:table-row-group}.history-table tr,.partidos-table tr{display:table-row;padding:0;border:0}.history-table td,.partidos-table td{display:table-cell;padding:7px}.popup-overlay{position:fixed}.popup-card{width:calc(100vw - 32px);max-width:390px;max-height:calc(100dvh - 32px);padding:16px;overflow:auto}.filter-pills-row,.position-filters,.role-filters{display:flex;gap:7px;overflow-x:auto;scrollbar-width:none}.cards-grid,.card-grid,.players-grid,.staff-grid,.categories-grid,.category-grid{display:grid;grid-template-columns:1fr;gap:8px}.player-card,.staff-card,.category-card{min-width:0;padding:12px;border:1px solid var(--cacc-line,#dfe4e2);border-radius:10px;box-shadow:none}.back-link{display:inline-block;margin-bottom:12px;color:var(--cacc-green,#008443);font-size:13px;font-weight:700;text-decoration:none}.portal-layout{min-height:100dvh;padding:24px 15px;background:linear-gradient(45deg,var(--cacc-green) 0 52%,var(--cacc-green-dark) 52%)}.portal-header{display:grid;justify-items:center;color:#fff;background:transparent}.logo{width:105px}.club-name{display:block;max-width:300px;font-size:19px;font-weight:800;text-align:center;text-transform:uppercase}.btn-logout,.main-title,.portal-footer{display:none}.portal-main{padding:10px 0}.cards-container{display:grid;gap:16px}.portal-card{padding:26px 30px 20px;background:#fff;border-radius:7px}.portal-card h2{font-size:22px}.portal-card p{color:#697386;font-size:14px;line-height:1.65}.tags-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;font-size:12px}.btn-enter{width:100%;min-height:43px;margin-top:20px}.portal-card:nth-child(3){display:none}
+-}
+-@media (max-width: 767px) {
+-:host {
+---viewport-tier: mobile;
+-}
+-}
+-@media (min-width: 768px) and (max-width: 1439px) {
+-:host {
+---viewport-tier: notebook;
+-}
+-}
+-@media (min-width: 1440px) {
+-:host {
+---viewport-tier: desktop;
+-}
+-}
+diff --git a/src/app/features/admin-seleccion-portales/seleccion-portal.component.html b/src/app/features/admin-seleccion-portales/seleccion-portal.component.html
+--- a/src/app/features/admin-seleccion-portales/seleccion-portal.component.html
++++ b/src/app/features/admin-seleccion-portales/seleccion-portal.component.html
+@@ -1,70 +0,0 @@
+-<div class="portal-layout">
+-  <!-- Encabezado -->
+-  <header class="portal-header">
+-    <div class="logo-container">
+-      <img src="cacc-logo.png" alt="Escudo CACC" class="logo" />
+-      <span class="club-name">Club Atlético Camioneros de Córdoba</span>
+-    </div>
+-    <button type="button" class="btn-logout" (click)="cerrarSesion()">
+-      <span class="icon-logout"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg></span> Cerrar sesión
+-    </button>
+-  </header>
+-
+-  <!-- Contenido Principal -->
+-  <main class="portal-main">
+-    <h1 class="main-title">¿A qué portal querés ingresar?</h1>
+-
+-    <div class="cards-container">
+-
+-      <!-- 1. Portal Administrativo -->
+-      <div class="portal-card">
+-        <h2>Portal Administrativo</h2>
+-        <p>Acceso para personal administrativo y directivos. Gestión de socios, cuotas, documentación y reportes financieros.</p>
+-
+-        <div class="tags-grid">
+-          <span class="tag">Gestión de socios</span>
+-          <span class="tag">Cuotas y pagos</span>
+-          <span class="tag">Documentación</span>
+-          <span class="tag">Reportes</span>
+-        </div>
+-
+-        <button type="button" class="btn-enter" (click)="navegar('administrativo')">Ingresar al Portal Administrativo ›</button>
+-      </div>
+-
+-      <!-- 2. Portal Deportivo -->
+-      <div class="portal-card">
+-        <h2>Portal Deportivo</h2>
+-        <p>Acceso para profesores, entrenadores y gestión de jugadores. Categorías, asistencia y seguimiento deportivo.</p>
+-
+-        <div class="tags-grid">
+-          <span class="tag">Jugadores</span>
+-          <span class="tag">Profesores</span>
+-          <span class="tag">Categorías</span>
+-          <span class="tag">Seguimiento</span>
+-        </div>
+-
+-        <button type="button" class="btn-enter" (click)="navegar('deportivo')">Ingresar al Portal Deportivo ›</button>
+-      </div>
+-
+-      <!-- 3. Registro de Personas -->
+-      <div class="portal-card">
+-        <h2>Registro de Personas</h2>
+-        <p>Módulo de gestión de altas, registros y control centralizado de usuarios e individuos del sistema.</p>
+-
+-        <div class="tags-grid">
+-          <span class="tag">Alta de usuarios</span>
+-          <span class="tag">Edición de datos</span>
+-          <span class="tag">Consultas</span>
+-        </div>
+-
+-        <button type="button" class="btn-enter" (click)="navegar('personas')">Ingresar a Registro de Personas ›</button>
+-      </div>
+-
+-    </div>
+-  </main>
+-
+-  <!-- Pie de página -->
+-  <footer class="portal-footer">
+-    CACC © 2026 — Todos los derechos reservados
+-  </footer>
+-</div>
+diff --git a/src/app/features/admin-seleccion-portales/seleccion-portal.component.ts b/src/app/features/admin-seleccion-portales/seleccion-portal.component.ts
+--- a/src/app/features/admin-seleccion-portales/seleccion-portal.component.ts
++++ b/src/app/features/admin-seleccion-portales/seleccion-portal.component.ts
+@@ -1,69 +0,0 @@
+-import { Component, OnInit, inject } from '@angular/core';
+-import { CommonModule } from '@angular/common';
+-import { Router } from '@angular/router';
+-import { AuthService } from '../../shared/services/auth.service';
+-
+-@Component({
+-  selector: 'app-seleccion-portal',
+-  standalone: true,
+-  imports: [CommonModule],
+-  templateUrl: './seleccion-portal.component.html',
+-  styleUrl: './seleccion-portal.component.css'
+-})
+-export class SeleccionPortalComponent implements OnInit {
+-  private readonly router = inject(Router);
+-  private readonly authService = inject(AuthService);
+-
+-  ngOnInit(): void {
+-    // 1. Verificamos si el usuario está autenticado
+-    if (!this.authService.estaAutenticado()) {
+-      this.router.navigate(['/login']);
+-      return;
+-    }
+-
+-    // 2. Control de Accesos (RBAC): El Administrador (Tesorero) es el único con acceso a esta pantalla
+-    const rol = (this.authService.getRol() || '').trim().toLowerCase();
+-    const esAdmin = rol.includes('tesorero') || rol.includes('administrador') || rol === '1';
+-
+-    if (!esAdmin) {
+-      // Si no es el administrador, lo redirigimos forzosamente a su área de trabajo según su rol
+-      if (rol.includes('coordinador') || rol === '7') {
+-        this.router.navigate(['/coordinador']);
+-      } else if (rol.includes('técnico') || rol.includes('tecnico') || rol.includes('dt') || rol === '4') {
+-        this.router.navigate(['/dt']);
+-      } else if (rol.includes('médico') || rol.includes('medico') || rol === '3') {
+-        this.router.navigate(['/medico']);
+-      } else if (rol.includes('administrativo') || rol === '2') {
+-        this.router.navigate(['/admin']);
+-      } else if (rol.includes('qr') || rol === '5') {
+-        this.router.navigate(['/semaforo-qr']);
+-      } else if (rol.includes('físico') || rol.includes('fisico') || rol === '6') {
+-        this.router.navigate(['/dt']);
+-      } else {
+-        this.cerrarSesion();
+-      }
+-    }
+-  }
+-
+-  // Método para redirigir según el portal seleccionado
+-  navegar(portal: 'administrativo' | 'deportivo' | 'personas'): void {
+-    switch (portal) {
+-      case 'administrativo':
+-        alert('El Portal Administrativo se encuentra en desarrollo.');
+-        break;
+-      case 'deportivo':
+-        // Redirige al panel principal del administrador / tesorero
+-        this.router.navigate(['/admin']);
+-        break;
+-      case 'personas':
+-        // Redirige a la pantalla de selección de altas (staff y jugadores)
+-        this.router.navigate(['/admin/registro-personas']);
+-        break;
+-    }
+-  }
+-
+-  cerrarSesion(): void {
+-    this.authService.logout();
+-    this.router.navigate(['/login']);
+-  }
+-}
+diff --git a/src/app/features/login/login.component.css b/src/app/features/login/login.component.css
+--- a/src/app/features/login/login.component.css
++++ b/src/app/features/login/login.component.css
+@@ -1,336 +0,0 @@
+-@media (min-width: 768px) {:host {
+-  --primary-green: #007a3d;
+-  --dark-green: #015d2f;
+-  --surface: #f7f9f8;
+-  --text-main: #111111;
+-  --text-muted: #666666;
+-  --border-color: #e0e0e0;
+-  display: block;
+-  min-height: 100vh;
+-  font-family: Inter, Arial, sans-serif;
+-}
+-
+-* {
+-  box-sizing: border-box;
+-}
+-
+-.layout {
+-  position: relative;
+-  display: flex;
+-  width: 100%;
+-  min-height: 100vh;
+-  overflow: hidden;
+-  background: var(--surface);
+-}
+-
+-.bg-shapes {
+-  position: absolute;
+-  inset: 0;
+-  z-index: 0;
+-  pointer-events: none;
+-}
+-
+-.shape-dark, .shape-light {
+-  position: absolute;
+-  inset: 0 auto 0 0;
+-  height: 100%;
+-}
+-
+-.shape-dark {
+-  width: 62vw;
+-  background: var(--dark-green);
+-  clip-path: polygon(0 0, calc(100% - 18vw) 0, 100% 50%, calc(100% - 18vw) 100%, 0 100%);
+-}
+-
+-.shape-light {
+-  width: 48vw;
+-  background: var(--primary-green);
+-  clip-path: polygon(0 0, calc(100% - 18vw) 0, 100% 50%, calc(100% - 18vw) 100%, 0 100%);
+-}
+-
+-.left-panel, .right-panel {
+-  position: relative;
+-  z-index: 1;
+-  flex: 1;
+-}
+-
+-.left-panel {
+-  display: flex;
+-  flex-direction: column;
+-  align-items: center;
+-  justify-content: center;
+-  padding-right: 15vw;
+-  color: #ffffff;
+-  text-align: center;
+-}
+-
+-.logo-container {
+-  margin-bottom: 25px;
+-}
+-
+-.club-logo {
+-  display: block;
+-  width: min(300px, 28vw);
+-  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, .2));
+-}
+-
+-.club-title {
+-  margin: 0;
+-  font-size: 22px;
+-  font-weight: 700;
+-  line-height: 1.3;
+-  letter-spacing: .5px;
+-}
+-
+-.right-panel {
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
+-  padding: 28px;
+-}
+-
+-.login-card {
+-  display: flex;
+-  flex-direction: column;
+-  justify-content: center;
+-  width: min(450px, 100%);
+-  min-height: 650px;
+-  padding: 50px 40px;
+-  border: 1px solid var(--border-color);
+-  border-radius: 12px;
+-  background: #ffffff;
+-  box-shadow: 0 10px 30px rgba(0, 0, 0, .08);
+-}
+-
+-.avatar-container {
+-  display: flex;
+-  justify-content: center;
+-  margin-bottom: 20px;
+-}
+-
+-.avatar-icon {
+-  display: flex;
+-  align-items: center;
+-  justify-content: center;
+-  width: 60px;
+-  height: 60px;
+-  border: 1px solid var(--primary-green);
+-  border-radius: 50%;
+-  color: var(--primary-green);
+-}
+-
+-  .avatar-icon svg {
+-    width: 30px;
+-    height: 30px;
+-  }
+-
+-.login-card h2 {
+-  margin: 0 0 8px;
+-  color: var(--text-main);
+-  font-size: 26px;
+-  text-align: center;
+-}
+-
+-.subtitle {
+-  margin: 0 0 40px;
+-  color: var(--text-muted);
+-  font-size: 14px;
+-  text-align: center;
+-}
+-
+-.form-group {
+-  margin-bottom: 22px;
+-}
+-
+-  .form-group label {
+-    display: block;
+-    margin-bottom: 10px;
+-    color: var(--text-main);
+-    font-size: 13px;
+-    font-weight: 600;
+-  }
+-
+-.input-wrapper {
+-  position: relative;
+-  display: flex;
+-  align-items: center;
+-}
+-
+-  .input-wrapper input {
+-    width: 100%;
+-    height: 50px;
+-    padding: 12px 46px;
+-    border: 1px solid var(--border-color);
+-    border-radius: 6px;
+-    outline: none;
+-    color: var(--text-main);
+-    font: 15px Inter, Arial, sans-serif;
+-    transition: border-color .2s, box-shadow .2s;
+-  }
+-
+-    .input-wrapper input::placeholder {
+-      color: #999999;
+-    }
+-
+-    .input-wrapper input:focus {
+-      border-color: var(--primary-green);
+-      box-shadow: 0 0 0 3px rgba(0, 122, 61, .12);
+-    }
+-
+-.input-icon, .password-toggle {
+-  position: absolute;
+-  width: 22px;
+-  height: 22px;
+-  color: #777777;
+-}
+-
+-.left-icon {
+-  left: 14px;
+-  pointer-events: none;
+-}
+-
+-.password-toggle {
+-  right: 12px;
+-  padding: 0;
+-  border: 0;
+-  background: transparent;
+-  cursor: pointer;
+-}
+-
+-  .password-toggle svg {
+-    display: block;
+-    width: 22px;
+-    height: 22px;
+-  }
+-
+-  .password-toggle:hover {
+-    color: var(--text-main);
+-  }
+-
+-.submit-btn {
+-  width: 100%;
+-  height: 50px;
+-  border: 0;
+-  border-radius: 6px;
+-  background: var(--primary-green);
+-  color: #ffffff;
+-  font: 600 15px Inter, Arial, sans-serif;
+-  cursor: pointer;
+-  transition: background-color .2s;
+-}
+-
+-  .submit-btn:hover:not(:disabled) {
+-    background: #006634;
+-  }
+-
+-  .submit-btn:disabled {
+-    background: #8ab7a1;
+-    cursor: not-allowed;
+-  }
+-
+-.login-feedback {
+-  margin-top: 16px;
+-  padding: 10px 14px;
+-  border: 1px solid #fca5a5;
+-  border-radius: 6px;
+-  background: #fee2e2;
+-  color: #991b1b;
+-  font-size: 13px;
+-  text-align: center;
+-  overflow-wrap: anywhere;
+-}
+-
+-.divider {
+-  display: flex;
+-  align-items: center;
+-  margin: 30px 0;
+-}
+-
+-  .divider::before, .divider::after {
+-    content: '';
+-    flex: 1;
+-    height: 1px;
+-    background: var(--border-color);
+-  }
+-
+-  .divider span {
+-    padding: 0 10px;
+-    color: #999999;
+-    font-size: 12px;
+-  }
+-
+-.forgot-password {
+-  text-align: center;
+-}
+-
+-  .forgot-password a {
+-    display: inline-flex;
+-    align-items: center;
+-    gap: 5px;
+-    color: var(--primary-green);
+-    font-size: 13.5px;
+-    font-weight: 600;
+-    text-decoration: none;
+-  }
+-
+-    .forgot-password a:hover {
+-      color: #006634;
+-      text-decoration: underline;
+-    }
+-
+-  .forgot-password svg {
+-    width: 20px;
+-    height: 20px;
+-  }
+-}@media (min-width: 768px) and (max-width: 900px) {
+-  .layout {
+-    flex-direction: column;
+-    overflow-y: auto;
+-  }
+-
+-  .shape-dark, .shape-light {
+-    display: none;
+-  }
+-
+-  .bg-shapes {
+-    position: relative;
+-    height: 38vh;
+-    min-height: 280px;
+-    background: var(--dark-green);
+-  }
+-
+-  .left-panel {
+-    position: absolute;
+-    top: 0;
+-    width: 100%;
+-    height: 38vh;
+-    min-height: 280px;
+-    padding: 20px;
+-  }
+-
+-  .club-logo {
+-    width: 190px;
+-  }
+-
+-  .right-panel {
+-    margin-top: 38vh;
+-    padding: 30px 20px;
+-    align-items: flex-start;
+-  }
+-
+-  .login-card {
+-    min-height: 0;
+-    padding: 40px 28px;
+-  }
+-}@media (max-width: 767px) {:host{--primary-green:#008443;--dark-green:#006532;--surface:#fff;--text-main:#171717;--text-muted:#777;--border-color:#dfe3e1;display:block;min-height:100dvh;font-family:Inter,system-ui,sans-serif}.layout{position:relative;display:grid;min-height:100dvh;padding:28px 20px;background:linear-gradient(45deg,var(--primary-green) 0 52%,var(--dark-green) 52%);overflow:hidden}.bg-shapes{position:absolute;inset:0;pointer-events:none}.shape-dark,.shape-light{position:absolute;width:110vw;height:80px;background:#ffffff0a;transform:rotate(45deg)}.shape-dark{top:110px;left:-45vw}.shape-light{right:-45vw;bottom:100px}.left-panel,.right-panel{position:relative;z-index:1}.left-panel{align-self:start;display:grid;justify-items:center;color:#fff;text-align:center}.logo-container{margin:4px 0 10px}.club-logo{display:block;width:96px;height:96px;object-fit:contain}.club-title{margin:0;font-size:19px;line-height:1.2}.right-panel{align-self:start;margin-top:24px}.login-card{width:100%;max-width:366px;margin:0 auto;padding:40px 16px 56px;background:#fff;border-radius:20px;box-shadow:0 5px 10px #001b0f55}.avatar-container{display:flex;justify-content:center;margin-bottom:8px}.avatar-icon{display:grid;place-items:center;width:66px;height:66px;color:var(--primary-green);border:3px solid var(--border-color);border-radius:50%}.avatar-icon svg{width:28px}.login-card h2{margin:0 0 6px;font-size:24px;text-align:center}.subtitle{margin:0 0 26px;color:var(--text-muted);font-size:16px;text-align:center}.form-group{margin-bottom:14px}.form-group label{display:block;margin:0 0 7px 6px;font-size:14px;font-weight:700}.input-wrapper{position:relative;display:flex;align-items:center}.input-wrapper input{width:100%;height:52px;padding:10px 46px;border:2px solid var(--border-color);border-radius:7px;outline:0;background:#fff;font-size:16px}.input-wrapper input:focus{border-color:var(--primary-green);box-shadow:0 0 0 3px #00844320}.input-icon,.password-toggle{position:absolute;width:22px;height:22px;color:#777}.left-icon{left:13px}.password-toggle{right:12px;padding:0;border:0;background:transparent}.submit-btn{width:100%;height:52px;margin-top:24px;color:#fff;background:var(--primary-green);border:0;border-radius:7px;font-size:18px;font-weight:700}.submit-btn:disabled{opacity:.55}.login-feedback{margin-top:12px;padding:10px;color:#991b1b;background:#fee2e2;border-radius:7px;font-size:13px}.divider{display:flex;align-items:center;gap:14px;margin:48px 0 26px;color:#aaa}.divider::before,.divider::after{content:'';flex:1;height:1px;background:#bbb}.forgot-password{text-align:center}.forgot-password a{display:inline-flex;align-items:center;gap:6px;color:var(--primary-green);font-weight:600;text-decoration:none}.forgot-password svg{width:20px}
+-@media (max-width:767px){.layout{grid-template-rows:auto 1fr}.right-panel{display:flex;justify-content:center}.login-card{min-height:640px}}
+-}@media (max-width: 767px) {:host {
+---viewport-tier: mobile;
+-}
+-}@media (min-width: 768px) and (max-width: 1439px) {:host {
+---viewport-tier: notebook;
+-}
+-}@media (min-width: 1440px) {:host {
+---viewport-tier: desktop;
+-}
+-}
+diff --git a/src/app/features/login/login.component.html b/src/app/features/login/login.component.html
+--- a/src/app/features/login/login.component.html
++++ b/src/app/features/login/login.component.html
+@@ -1,91 +0,0 @@
+-<div class="layout">
+-  <div class="bg-shapes" aria-hidden="true">
+-    <div class="shape-dark"></div>
+-    <div class="shape-light"></div>
+-  </div>
+-
+-  <section class="left-panel" aria-label="Club Atlético Social y Deportivo Camioneros">
+-    <div class="logo-container">
+-      <img src="cacc-logo.png" alt="Escudo Club Camioneros" class="club-logo" />
+-    </div>
+-    <h1 class="club-title">CLUB ATLETICO SOCIAL Y<br />DEPORTIVO CAMIONEROS</h1>
+-  </section>
+-
+-  <main class="right-panel">
+-    <div class="login-card">
+-      <div class="avatar-container" aria-hidden="true">
+-        <div class="avatar-icon">
+-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+-            <circle cx="12" cy="7" r="4"></circle>
+-          </svg>
+-        </div>
+-      </div>
+-
+-      <h2>Iniciar sesión</h2>
+-      <p class="subtitle">Accedé al panel de administración</p>
+-
+-      <form [formGroup]="loginForm" (ngSubmit)="onSubmit()">
+-        <div class="form-group">
+-          <label for="login-email">Email</label>
+-          <div class="input-wrapper">
+-            <svg class="input-icon left-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+-              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+-              <circle cx="12" cy="7" r="4"></circle>
+-            </svg>
+-            <input id="login-email" type="text" formControlName="email" placeholder="Ingresá tu email" autocomplete="username" />
+-          </div>
+-        </div>
+-
+-        <div class="form-group">
+-          <label for="login-password">Contraseña</label>
+-          <div class="input-wrapper">
+-            <svg class="input-icon left-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+-              <rect x="3" y="11" width="18" height="10" rx="2"></rect>
+-              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+-            </svg>
+-            <input
+-              id="login-password"
+-              [type]="showPassword ? 'text' : 'password'"
+-              formControlName="password"
+-              placeholder="Ingresá tu Contraseña"
+-              autocomplete="current-password"
+-            />
+-            <button
+-              type="button"
+-              class="password-toggle"
+-              (click)="togglePassword()"
+-              [attr.aria-label]="showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'"
+-            >
+-              <svg *ngIf="!showPassword" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+-                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"></path>
+-                <circle cx="12" cy="12" r="3"></circle>
+-              </svg>
+-              <svg *ngIf="showPassword" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+-                <path d="M3 3l18 18"></path>
+-                <path d="M10.6 5.2A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-2.1 3.1M6.2 6.2C3.5 8 2 12 2 12s3.5 7 10 7a10.6 10.6 0 0 0 5-1.2"></path>
+-              </svg>
+-            </button>
+-          </div>
+-        </div>
+-
+-        <button type="submit" [disabled]="loginForm.invalid || isLoading" class="submit-btn">
+-          {{ isLoading ? 'Iniciando sesión...' : 'Iniciar sesión' }}
+-        </button>
+-
+-        <div *ngIf="errorMessage" class="login-feedback" role="alert">{{ errorMessage }}</div>
+-
+-        <div class="divider"><span>o</span></div>
+-
+-        <div class="forgot-password">
+-          <a href="#" (click)="$event.preventDefault()">
+-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+-            </svg>
+-            ¿Olvidaste tu contraseña?
+-          </a>
+-        </div>
+-      </form>
+-    </div>
+-  </main>
+-</div>
+diff --git a/src/app/features/login/login.component.spec.ts b/src/app/features/login/login.component.spec.ts
+--- a/src/app/features/login/login.component.spec.ts
++++ b/src/app/features/login/login.component.spec.ts
+@@ -1,76 +0,0 @@
+-import { TestBed } from '@angular/core/testing';
+-import { ActivatedRoute, convertToParamMap, Router } from '@angular/router';
+-import { of } from 'rxjs';
+-import { AuthService } from '../../shared/services/auth.service';
+-import { LoginComponent } from './login.component';
+-
+-describe('LoginComponent unsupported portal roles', () => {
+-  function createComponent(role: string, returnUrl?: string) {
+-    const auth = {
+-      login: jasmine.createSpy('login').and.returnValue(of({})),
+-      getRol: () => role,
+-      logout: jasmine.createSpy('logout'),
+-    };
+-    const router = jasmine.createSpyObj<Router>('Router', ['navigateByUrl']);
+-    router.navigateByUrl.and.resolveTo(true);
+-
+-    TestBed.configureTestingModule({
+-      imports: [LoginComponent],
+-      providers: [
+-        { provide: Router, useValue: router },
+-        { provide: AuthService, useValue: auth },
+-        {
+-          provide: ActivatedRoute,
+-          useValue: { snapshot: { queryParamMap: convertToParamMap({ returnUrl }) } },
+-        },
+-      ],
+-    });
+-
+-    const component = TestBed.createComponent(LoginComponent).componentInstance;
+-    component.loginForm.setValue({ email: 'user@test.local', password: 'secret' });
+-    return { auth, component, router };
+-  }
+-
+-  it('explains that the Administrative role has no enabled portal', () => {
+-    const { auth, component } = createComponent('Administrativo');
+-
+-    component.onSubmit();
+-
+-    expect(auth.logout).toHaveBeenCalled();
+-    expect(component.errorMessage).toContain('rol Administrativo');
+-    expect(component.errorMessage).toContain('no tiene un portal habilitado');
+-  });
+-
+-  it('sends an administrator to portal selection after a normal login', () => {
+-    const { component, router } = createComponent('Administrador');
+-
+-    component.onSubmit();
+-
+-    expect(router.navigateByUrl).toHaveBeenCalledOnceWith('/admin/portales');
+-  });
+-
+-  it('preserves a valid internal return URL for an administrator', () => {
+-    const returnUrl = '/admin/jugadores/42?tab=medical#history';
+-    const { component, router } = createComponent('Administrador', returnUrl);
+-
+-    component.onSubmit();
+-
+-    expect(router.navigateByUrl).toHaveBeenCalledOnceWith(returnUrl);
+-  });
+-
+-  it('keeps the default destination of non-admin portal roles', () => {
+-    const { component, router } = createComponent('Médico');
+-
+-    component.onSubmit();
+-
+-    expect(router.navigateByUrl).toHaveBeenCalledOnceWith('/medico');
+-  });
+-
+-  it('rejects a protocol-relative external return URL', () => {
+-    const { component, router } = createComponent('Administrador', '//evil.example/path');
+-
+-    component.onSubmit();
+-
+-    expect(router.navigateByUrl).toHaveBeenCalledOnceWith('/admin/portales');
+-  });
+-});
+diff --git a/src/app/features/login/login.component.ts b/src/app/features/login/login.component.ts
+--- a/src/app/features/login/login.component.ts
++++ b/src/app/features/login/login.component.ts
+@@ -1,68 +1,42 @@
+-import { Component, inject } from '@angular/core';
+-import { CommonModule } from '@angular/common';
+-import { FormBuilder, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
++import { Component, OnInit, PLATFORM_ID, inject } from '@angular/core';
++import { isPlatformBrowser } from '@angular/common';
+ import { ActivatedRoute, Router } from '@angular/router';
+ import { AuthService } from '../../shared/services/auth.service';
+ import { homeForRole, normalizeRole } from '../../core/auth/roles';
++import { PORTALES } from '../../core/auth/portales.config';
++import { navegador } from '../../core/auth/navegador';
++import { tokenDelFragmento } from '../../core/auth/sso';
+ 
++// Este portal NO tiene login. El inicio de sesion es unico y vive en el Portal Administrativo. Esta ruta solo recibe la
++// sesion que ese portal entrega (#sso=<token>) y, si no hay una valida, manda de inmediato al login unico: no muestra nada.
+ @Component({
+   selector: 'app-login',
+   standalone: true,
+-  imports: [CommonModule, ReactiveFormsModule],
+-  templateUrl: './login.component.html',
+-  styleUrls: ['./login.component.css']
++  template: '<p class="entrando" role="status">Ingresando&hellip;</p>',
++  styles: [':host{display:grid;place-items:center;min-height:100dvh;font-family:Inter,system-ui,sans-serif;color:#555}']
+ })
+-export class LoginComponent {
+-  private readonly fb = inject(FormBuilder);
++export class LoginComponent implements OnInit {
+   private readonly authService = inject(AuthService);
+   private readonly router = inject(Router);
+   private readonly route = inject(ActivatedRoute);
++  private readonly esNavegador = isPlatformBrowser(inject(PLATFORM_ID));
+ 
+-  loginForm: FormGroup = this.fb.group({
+-    email: ['', Validators.required],
+-    password: ['', Validators.required]
+-  });
++  ngOnInit(): void {
++    if (!this.esNavegador) return;
+ 
+-  errorMessage: string = '';
+-  isLoading: boolean = false;
+-  showPassword: boolean = false;
+-
+-  togglePassword(): void {
+-    this.showPassword = !this.showPassword;
+-  }
+-
+-  onSubmit(): void {
+-    if (this.loginForm.invalid) {
++    const token = tokenDelFragmento(window.location.hash);
++    // El token sale de la direccion enseguida: no queda en el historial ni se copia al compartir el enlace.
++    if (token) window.history.replaceState(null, '', window.location.pathname + window.location.search);
++
++    const role = token && this.authService.iniciarSesionConToken(token) ? normalizeRole(this.authService.getRol()) : null;
++    if (!role) {
++      this.authService.logout();
++      navegador.irA(PORTALES.administrativo);
+       return;
+     }
+ 
+-    this.isLoading = true;
+-    this.errorMessage = '';
+-
+-    this.authService.login(this.loginForm.value).subscribe({
+-      next: (res) => {
+-        this.isLoading = false;
+-        const role = normalizeRole(this.authService.getRol());
+-        if (!role) {
+-          const rawRole = String(this.authService.getRol() ?? '').trim().toLowerCase();
+-          this.authService.logout();
+-          this.errorMessage = rawRole === '2' || rawRole.normalize('NFD').replace(/[\u0300-\u036f]/g, '') === 'administrativo'
+-            ? 'El rol Administrativo todavía no tiene un portal habilitado. Contactá a un administrador para solicitar acceso.'
+-            : 'Tu usuario no tiene un rol habilitado. Contactá a un administrador para revisar el acceso.';
+-          return;
+-        }
+-
+-        const returnUrl = this.route.snapshot.queryParamMap.get('returnUrl');
+-        const safeReturnUrl = returnUrl?.startsWith('/') && !returnUrl.startsWith('//')
+-          ? returnUrl
+-          : null;
+-        this.router.navigateByUrl(safeReturnUrl ?? homeForRole(role));
+-      },
+-      error: (err) => {
+-        this.isLoading = false;
+-        console.error('Error de login:', err);
+-        this.errorMessage = 'Credenciales incorrectas o usuario inactivo.';
+-      }
+-    });
++    // Solo rutas internas: "//sitio.com" sería un redireccionamiento abierto.
++    const returnUrl = this.route.snapshot.queryParamMap.get('returnUrl');
++    void this.router.navigateByUrl(returnUrl?.startsWith('/') && !returnUrl.startsWith('//') ? returnUrl : homeForRole(role));
+   }
+ }
+diff --git a/src/app/features/semaforo-qr/semaforo-qr.html b/src/app/features/semaforo-qr/semaforo-qr.html
+--- a/src/app/features/semaforo-qr/semaforo-qr.html
++++ b/src/app/features/semaforo-qr/semaforo-qr.html
+@@ -8,6 +8,6 @@
+   <p *ngIf="state==='loading'" role="status">Procesando…</p>
+ </section>
+ <section *ngIf="state!=='result'" class="manual-card"><h2>¿Problemas para leer el código QR?</h2><label for="dni">Ingresá el documento:</label><input id="dni" [(ngModel)]="dni" inputmode="numeric" pattern="[0-9]*" autocomplete="off"><button type="button" class="primary" [disabled]="state==='loading'" (click)="submitManual()">Registrar ingreso</button><p *ngIf="error" class="error" role="alert">{{error}}</p><button *ngIf="state==='permission-error'||state==='error'" type="button" class="link" (click)="retry()">Reintentar cámara</button></section>
+-<section *ngIf="state==='result' && result as r" class="result-card" aria-live="assertive" role="status" [class.green]="r.estadoRegistro==='YA_REGISTRADA' || (r.estadoRegistro==='REGISTRADA' && r.accesoPermitido && r.cuotasVencidas===0)" [class.yellow]="r.estadoRegistro==='REGISTRADA' && r.accesoPermitido && r.cuotasVencidas===1" [class.red]="r.estadoRegistro==='REGISTRADA' && !r.accesoPermitido && r.estadoAcceso==='DENEGADO'">
+- <div class="status-icon"><svg *ngIf="r.estadoRegistro==='YA_REGISTRADA'; else registrationIcon" class="warning-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-label="Advertencia"><path d="M10.3 2.9 1.8 17a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 2.9a2 2 0 0 0-3.4 0Z"></path><line x1="12" y1="9" x2="12" y2="13"></line><circle cx="12" cy="17" r="1" fill="currentColor" stroke="none"></circle></svg><ng-template #registrationIcon><span>{{r.cuotasVencidas===0?'✓':r.cuotasVencidas===1?'!':'×'}}</span></ng-template></div><h1 #resultHeading tabindex="-1">{{r.estadoRegistro==='YA_REGISTRADA'?'Asistencia ya tomada':r.cuotasVencidas===0?'¡Registro exitoso!':r.cuotasVencidas===1?'¡Jugador con deuda!':'Jugador inhabilitado'}}</h1><p>{{r.mensaje}}</p><button type="button" class="primary" (click)="retry()">Volver</button>
++<section *ngIf="state==='result' && result as r" class="result-card" aria-live="assertive" role="status" [class.green]="tono==='green'" [class.yellow]="tono==='yellow'" [class.red]="tono==='red'">
++ <div class="status-icon">{{icono}}</div><h1 #resultHeading tabindex="-1">{{titulo}}</h1><p>{{r.mensaje}}</p><button type="button" class="primary" (click)="retry()">Volver</button>
+ </section></main>
+diff --git a/src/app/features/semaforo-qr/semaforo-qr.spec.ts b/src/app/features/semaforo-qr/semaforo-qr.spec.ts
+--- a/src/app/features/semaforo-qr/semaforo-qr.spec.ts
++++ b/src/app/features/semaforo-qr/semaforo-qr.spec.ts
+@@ -1,5 +1,5 @@
+ import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
+-import { of } from 'rxjs';
++import { of, Subject } from 'rxjs';
+ import { SemaforoQrComponent } from './semaforo-qr';
+ import { AsistenciaService } from '../../shared/services/asistencia.service';
+ import { AuthService } from '../../shared/services/auth.service';
+@@ -26,8 +26,8 @@
+     fixture = TestBed.createComponent(SemaforoQrComponent);
+   });
+ 
+-  it('shows the explicit already-taken state after manual entry', fakeAsync(() => {
+-    registrar.and.returnValue(of({ accesoPermitido: true, estadoAcceso: 'PERMITIDO', estadoRegistro: 'YA_REGISTRADA', asistenciaRegistrada: true, yaRegistrada: true, mensaje: 'Asistencia ya tomada.', deudaTotal: 0, cuotasVencidas: 0 }));
++  it('announces and focuses an idempotently registered result', fakeAsync(() => {
++    registrar.and.returnValue(of({ accesoPermitido: true, estadoAcceso: 'PERMITIDO', asistenciaRegistrada: true, yaRegistrada: true, mensaje: 'Ya registrada' }));
+     fixture.componentInstance.dni = '40111222';
+     fixture.componentInstance.submitManual();
+     expect(registrar).toHaveBeenCalledWith('40111222', 'DNI_MANUAL');
+@@ -37,28 +37,69 @@
+     const heading = result.querySelector('h1') as HTMLElement;
+     expect(result.getAttribute('aria-live')).toBe('assertive');
+     expect(result.classList).toContain('green');
+-    expect(result.querySelector('.warning-icon')).not.toBeNull();
+-    expect(result.querySelector('.status-icon')?.textContent).not.toContain('✓');
+-    expect(heading.textContent).toContain('Asistencia ya tomada');
+     expect(document.activeElement).toBe(heading);
+   }));
+ 
+-  it('shows the same already-taken state after a QR scan', () => {
+-    registrar.and.returnValue(of({ accesoPermitido: false, estadoAcceso: 'DENEGADO', estadoRegistro: 'YA_REGISTRADA', asistenciaRegistrada: true, yaRegistrada: true, mensaje: 'Asistencia ya tomada.', deudaTotal: 2000, cuotasVencidas: 2 }));
+-
+-    (fixture.componentInstance as any).processPayload('signed-credential', 'QR');
++  function mostrar(resultado: object): HTMLElement {
++    registrar.and.returnValue(of(resultado));
++    fixture.componentInstance.dni = '40111222';
++    fixture.componentInstance.submitManual();
+     fixture.detectChanges();
++    return fixture.nativeElement.querySelector('.result-card') as HTMLElement;
++  }
+ 
+-    expect(registrar).toHaveBeenCalledWith('signed-credential', 'QR');
+-    const result = fixture.nativeElement.querySelector('.result-card') as HTMLElement;
+-    expect(result.classList).toContain('green');
+-    expect(result.classList).not.toContain('red');
+-    expect(result.querySelector('.warning-icon')).not.toBeNull();
+-    expect(result.textContent).toContain('Asistencia ya tomada');
++  it('shows yellow with a month of debt', () => {
++    const card = mostrar({ accesoPermitido: true, asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'Un mes', verificado: true, estado: 'solo_entrenamientos' });
++    expect(card.classList).toContain('yellow');
++    expect(card.querySelector('h1')!.textContent).toContain('con deuda');
++  });
++
++  it('shows red without access', () => {
++    const card = mostrar({ accesoPermitido: false, asistenciaRegistrada: false, yaRegistrada: false, mensaje: 'Denegado', verificado: true, estado: 'inhabilitado' });
++    expect(card.classList).toContain('red');
++    expect(card.querySelector('h1')!.textContent).toContain('inhabilitado');
++  });
++
++  it('shows red and says so when the player was removed from the club', () => {
++    const card = mostrar({ accesoPermitido: false, asistenciaRegistrada: false, yaRegistrada: false, mensaje: 'Baja', verificado: true, estado: 'baja' });
++    expect(card.classList).toContain('red');
++    expect(card.querySelector('h1')!.textContent).toContain('dado de baja');
++  });
++
++  it('says the attendance was already registered today instead of a new success', () => {
++    const card = mostrar({ accesoPermitido: true, asistenciaRegistrada: true, yaRegistrada: true, mensaje: 'Ya registrada', verificado: true, estado: 'habilitado' });
++    expect(card.classList).toContain('green');
++    expect(card.querySelector('h1')!.textContent).toContain('Ya registrado hoy');
++  });
++
++  it('does not block manual entry while the camera is being activated', () => {
++    void fixture.componentInstance.startCamera();
++    expect(fixture.componentInstance.state).not.toBe('loading');
++  });
++
++  it('ignores a late response once the screen was reset with Volver', () => {
++    const tardia = new Subject<object>();
++    registrar.and.returnValue(tardia);
++    fixture.componentInstance.dni = '40111222';
++    fixture.componentInstance.submitManual();
++    expect(fixture.componentInstance.state).toBe('loading');
++
++    fixture.componentInstance.retry();
++    tardia.next({ accesoPermitido: true, asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'tarde', verificado: true, estado: 'habilitado' });
++
++    expect(fixture.componentInstance.result).toBeUndefined();
++    expect(fixture.componentInstance.state).not.toBe('result');
++  });
++
++  it('shows yellow, never green, when the debt could not be verified', () => {
++    const card = mostrar({ accesoPermitido: true, asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'Sin verificar', verificado: false, estado: 'sin_verificar' });
++    expect(card.classList).toContain('yellow');
++    expect(card.classList).not.toContain('green');
++    expect(card.querySelector('h1')!.textContent).toContain('sin verificar');
+   });
+ 
+   it('does not show green or yellow without backend attendance confirmation', () => {
+-    registrar.and.returnValue(of({ accesoPermitido: true, estadoAcceso: 'PERMITIDO', estadoRegistro: 'REGISTRADA', asistenciaRegistrada: false, yaRegistrada: false, mensaje: 'No confirmada', deudaTotal: 0, cuotasVencidas: 0 }));
++    registrar.and.returnValue(of({ accesoPermitido: true, estadoAcceso: 'PERMITIDO', asistenciaRegistrada: false, yaRegistrada: false, mensaje: 'No confirmada' }));
+     fixture.componentInstance.dni = '40111222';
+     fixture.componentInstance.submitManual();
+     fixture.detectChanges();
+@@ -67,7 +108,7 @@
+   });
+ 
+   it('shows a recorded denied attempt as the red semaphore result', () => {
+-    registrar.and.returnValue(of({ accesoPermitido: false, estadoAcceso: 'DENEGADO', estadoRegistro: 'REGISTRADA', asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'Acceso denegado. El intento de ingreso fue registrado.', deudaTotal: 2000, cuotasVencidas: 2 }));
++    registrar.and.returnValue(of({ accesoPermitido: false, estadoAcceso: 'DENEGADO', asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'Acceso denegado. El intento de ingreso fue registrado.' }));
+     fixture.componentInstance.dni = '99000002';
+     fixture.componentInstance.submitManual();
+     fixture.detectChanges();
+@@ -78,7 +119,7 @@
+   });
+ 
+   it('marks camera payloads as QR credential reads', () => {
+-    registrar.and.returnValue(of({ accesoPermitido: true, estadoAcceso: 'PERMITIDO', estadoRegistro: 'REGISTRADA', asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'Registrada', deudaTotal: 0, cuotasVencidas: 0 }));
++    registrar.and.returnValue(of({ accesoPermitido: true, estadoAcceso: 'PERMITIDO', asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'Registrada' }));
+     (fixture.componentInstance as any).processPayload('99000001', 'QR');
+     expect(registrar).toHaveBeenCalledWith('99000001', 'QR');
+   });
+diff --git a/src/app/features/semaforo-qr/semaforo-qr.ts b/src/app/features/semaforo-qr/semaforo-qr.ts
+--- a/src/app/features/semaforo-qr/semaforo-qr.ts
++++ b/src/app/features/semaforo-qr/semaforo-qr.ts
+@@ -24,6 +24,9 @@
+   private locked = false;
+   private lastPayload = '';
+   private lastReadAt = 0;
++  // Se incrementa con cada "Volver": una respuesta que llega tarde de un ingreso anterior se ignora.
++  private ronda = 0;
++  private iniciandoCamara = false;
+ 
+   state: ViewState = 'scanner';
+   dni = '';
+@@ -34,9 +37,15 @@
+   torchEnabled = false;
+   readonly isDtPortal = normalizeRole(this.auth.getRol()) === 'dt';
+ 
++  // La pantalla está libre si no se está registrando un ingreso ni mostrando un resultado.
++  private libre(): boolean { return this.state !== 'loading' && this.state !== 'result'; }
++
+   async startCamera(): Promise<void> {
++    // Activar la cámara NO bloquea la pantalla: "Procesando…" es solo para cuando se registra un ingreso. Así se puede
++    // seguir ingresando el documento a mano mientras el navegador espera el permiso de la cámara.
++    if (this.iniciandoCamara) return;
++    this.iniciandoCamara = true;
+     this.stopCamera();
+-    this.state = 'loading';
+     this.error = '';
+     try {
+       const hints = new Map<DecodeHintType, unknown>([[DecodeHintType.TRY_HARDER, true]]);
+@@ -55,13 +64,17 @@
+       );
+       await this.optimizeCameraTrack();
+       this.cameraStarted = true;
+-      this.state = 'scanner';
++      if (this.libre()) this.state = 'scanner';
+     } catch (cameraError) {
+       this.stopCamera();
+-      this.state = 'permission-error';
+-      this.error = cameraError instanceof DOMException && cameraError.name === 'NotAllowedError'
+-        ? 'El permiso de cámara fue rechazado. Habilitalo en el navegador.'
+-        : 'No se pudo acceder a la cámara. Revisá el permiso del navegador y usá HTTPS o localhost.';
++      if (this.libre()) {
++        this.state = 'permission-error';
++        this.error = cameraError instanceof DOMException && cameraError.name === 'NotAllowedError'
++          ? 'El permiso de cámara fue rechazado. Habilitalo en el navegador.'
++          : 'No se pudo acceder a la cámara. Revisá el permiso del navegador y usá HTTPS o localhost.';
++      }
++    } finally {
++      this.iniciandoCamara = false;
+     }
+   }
+ 
+@@ -77,8 +90,25 @@
+     }
+   }
+ 
++  // Verde: al día. Amarillo: con un mes de deuda o ingreso sin verificar la deuda. Rojo: sin acceso (inhabilitado o dado de baja).
++  get tono(): 'green' | 'yellow' | 'red' {
++    const r = this.result;
++    if (!r || !r.accesoPermitido) return 'red';
++    return r.verificado === false || r.estado === 'solo_entrenamientos' ? 'yellow' : 'green';
++  }
++  get titulo(): string {
++    const r = this.result;
++    if (!r) return '';
++    if (!r.accesoPermitido) return r.estado === 'baja' ? 'Jugador dado de baja' : 'Jugador inhabilitado';
++    if (r.verificado === false) return '¡Ingreso sin verificar!';
++    if (r.yaRegistrada) return 'Ya registrado hoy';
++    return r.estado === 'solo_entrenamientos' ? '¡Jugador con deuda!' : '¡Registro exitoso!';
++  }
++  get icono(): string { return this.tono === 'green' ? '✓' : this.tono === 'yellow' ? '!' : '×'; }
++
+   submitManual(): void { this.processPayload(this.dni, 'DNI_MANUAL'); }
+   retry(): void {
++    this.ronda++;
+     this.result = undefined;
+     this.error = '';
+     this.dni = '';
+@@ -110,14 +140,25 @@
+     this.locked = true;
+     this.stopCamera();
+     this.state = 'loading';
++    const ronda = this.ronda;
+     this.api.registrar(identificador, metodoRegistro).pipe(finalize(() => this.locked = false)).subscribe({
+       next: (response) => {
+-        if (!response.asistenciaRegistrada && !response.yaRegistrada) { this.error = 'El servidor no confirmó el registro del intento de ingreso.'; this.state = 'error'; return; }
++        if (ronda !== this.ronda) return;
++        // Un acceso denegado no se registra (no hay asistencia que confirmar); uno permitido sí tiene que venir confirmado.
++        if (response.accesoPermitido && !response.asistenciaRegistrada && !response.yaRegistrada) {
++          this.error = 'El servidor no confirmó el registro de asistencia.';
++          this.state = 'error';
++          return;
++        }
+         this.result = response;
+         this.state = 'result';
+         setTimeout(() => this.resultHeading?.nativeElement.focus());
+       },
+-      error: (requestError) => { this.error = requestError?.error?.message ?? 'No se pudo registrar el ingreso.'; this.state = 'error'; },
++      error: (requestError) => {
++        if (ronda !== this.ronda) return;
++        this.error = requestError?.error?.message ?? 'No se pudo registrar el ingreso.';
++        this.state = 'error';
++      },
+     });
+   }
+ 
+diff --git a/src/app/shared/auth/role-capabilities.ts b/src/app/shared/auth/role-capabilities.ts
+--- a/src/app/shared/auth/role-capabilities.ts
++++ b/src/app/shared/auth/role-capabilities.ts
+@@ -0,0 +1,63 @@
++import { AppRole } from '../../core/auth/roles';
++
++export interface RoleCapabilities {
++  canViewAllPlayers: boolean;
++  canEditPlayers: boolean;
++  canViewMedicalRecord: boolean;
++  canEditMedicalRecord: boolean;
++  canManageCategoryRoster: boolean;
++  canManageCategories: boolean;
++}
++
++export const ROLE_CAPABILITIES: Record<AppRole, RoleCapabilities> = {
++  admin: {
++    canViewAllPlayers: true,
++    canEditPlayers: true,
++    canViewMedicalRecord: true,
++    canEditMedicalRecord: true,
++    canManageCategoryRoster: true,
++    canManageCategories: true,
++  },
++  coordinador: {
++    canViewAllPlayers: true,
++    canEditPlayers: false,
++    canViewMedicalRecord: true,
++    canEditMedicalRecord: false,
++    canManageCategoryRoster: true,
++    canManageCategories: false,
++  },
++  medico: {
++    canViewAllPlayers: true,
++    canEditPlayers: false,
++    canViewMedicalRecord: true,
++    canEditMedicalRecord: true,
++    canManageCategoryRoster: false,
++    canManageCategories: false,
++  },
++  dt: {
++    canViewAllPlayers: false,
++    canEditPlayers: false,
++    canViewMedicalRecord: true,
++    canEditMedicalRecord: false,
++    canManageCategoryRoster: false,
++    canManageCategories: false,
++  },
++  // Igual que el Director Técnico: ve y lee solo las categorías que tiene asignadas.
++  'preparador-fisico': {
++    canViewAllPlayers: false,
++    canEditPlayers: false,
++    canViewMedicalRecord: true,
++    canEditMedicalRecord: false,
++    canManageCategoryRoster: false,
++    canManageCategories: false,
++  },
++  'don-qr': {
++    canViewAllPlayers: false,
++    canEditPlayers: false,
++    canViewMedicalRecord: false,
++    canEditMedicalRecord: false,
++    canManageCategoryRoster: false,
++    canManageCategories: false,
++  },
++};
++
+diff --git a/src/app/shared/estado-cuota.spec.ts b/src/app/shared/estado-cuota.spec.ts
+--- a/src/app/shared/estado-cuota.spec.ts
++++ b/src/app/shared/estado-cuota.spec.ts
+@@ -0,0 +1,40 @@
++import { badgeClassDeEstadoCuota, prioridadDeEstadoCuota } from './estado-cuota';
++
++describe('estado de cuota en los listados', () => {
++  it('cada estado tiene su propio color', () => {
++    expect(badgeClassDeEstadoCuota('AL DÍA')).toBe('badge-aldia');
++    expect(badgeClassDeEstadoCuota('SOLO ENTRENAMIENTOS')).toBe('badge-pendiente');
++    expect(badgeClassDeEstadoCuota('INHABILITADO')).toBe('badge-adeuda');
++    expect(badgeClassDeEstadoCuota('BAJA')).toBe('badge-baja');
++    expect(badgeClassDeEstadoCuota('SIN VERIFICAR')).toBe('badge-sin-verificar');
++  });
++
++  it('"SIN VERIFICAR" no se confunde con un jugador que tiene deuda', () => {
++    expect(badgeClassDeEstadoCuota('SIN VERIFICAR')).not.toBe(badgeClassDeEstadoCuota('SOLO ENTRENAMIENTOS'));
++    expect(badgeClassDeEstadoCuota('SIN VERIFICAR')).not.toBe(badgeClassDeEstadoCuota('INHABILITADO'));
++  });
++
++  it('"BAJA" ya no queda sin badge', () => {
++    expect(badgeClassDeEstadoCuota('BAJA')).not.toBe('');
++  });
++
++  it('los textos de versiones anteriores se siguen reconociendo', () => {
++    expect(badgeClassDeEstadoCuota('PENDIENTE')).toBe('badge-pendiente');
++    expect(badgeClassDeEstadoCuota('ADEUDA')).toBe('badge-adeuda');
++    expect(badgeClassDeEstadoCuota('al dia')).toBe('badge-aldia');
++  });
++
++  it('un estado desconocido o vacío no rompe', () => {
++    expect(badgeClassDeEstadoCuota('')).toBe('');
++    expect(badgeClassDeEstadoCuota(undefined)).toBe('');
++    expect(badgeClassDeEstadoCuota(null)).toBe('');
++  });
++
++  it('el orden pone primero a quien no puede entrenar', () => {
++    const orden = ['AL DÍA', 'SIN VERIFICAR', 'SOLO ENTRENAMIENTOS', 'INHABILITADO', 'BAJA']
++      .sort((a, b) => prioridadDeEstadoCuota(a) - prioridadDeEstadoCuota(b));
++    expect(orden[0]).toBe('INHABILITADO');
++    expect(orden[1]).toBe('SOLO ENTRENAMIENTOS');
++    expect(orden[2]).toBe('AL DÍA');
++  });
++});
+diff --git a/src/app/shared/estado-cuota.ts b/src/app/shared/estado-cuota.ts
+--- a/src/app/shared/estado-cuota.ts
++++ b/src/app/shared/estado-cuota.ts
+@@ -0,0 +1,23 @@
++// Estado de cuota de un jugador tal como lo informa el Portal Administrativo (ver EstadoCuotaTexto en el backend):
++//   AL DÍA, SOLO ENTRENAMIENTOS, INHABILITADO, BAJA, o SIN VERIFICAR cuando el Administrativo no respondió.
++// Cada uno tiene su propio color: "SIN VERIFICAR" no se confunde con un jugador que debe, ni "BAJA" queda sin color.
++// ('PENDIENTE' y 'ADEUDA' son textos de versiones anteriores; se siguen reconociendo.)
++export function badgeClassDeEstadoCuota(estado: string | null | undefined): string {
++  const e = (estado || '').trim().toUpperCase();
++  if (e.includes('AL DÍA') || e.includes('AL DIA')) return 'badge-aldia';
++  if (e.includes('SOLO ENTRENAMIENTOS') || e.includes('PENDIENTE')) return 'badge-pendiente';
++  if (e.includes('SIN VERIFICAR')) return 'badge-sin-verificar';
++  if (e.includes('BAJA')) return 'badge-baja';
++  if (e.includes('INHABILITADO') || e.includes('ADEUDA')) return 'badge-adeuda';
++  return '';
++}
++
++// Para ordenar un listado: primero quien tiene el acceso cortado, después quien puede entrenar con una cuota vencida,
++// al final los que están al día y los que no se pudieron verificar.
++export function prioridadDeEstadoCuota(estado: string | null | undefined): number {
++  const e = (estado || '').trim().toUpperCase();
++  if (e.includes('INHABILITADO') || e.includes('ADEUDA')) return 1;
++  if (e.includes('SOLO ENTRENAMIENTOS') || e.includes('PENDIENTE')) return 2;
++  if (e.includes('AL DÍA') || e.includes('AL DIA')) return 3;
++  return 4;
++}
+diff --git a/src/app/shared/services/asistencia.service.spec.ts b/src/app/shared/services/asistencia.service.spec.ts
+--- a/src/app/shared/services/asistencia.service.spec.ts
++++ b/src/app/shared/services/asistencia.service.spec.ts
+@@ -15,11 +15,11 @@
+   afterEach(() => http.verify());
+ 
+   it('uses the same-origin atomic attendance endpoint with the scanned DNI', () => {
+-    service.registrar('40111222', 'DNI_MANUAL').subscribe(r => expect(r.cuotasVencidas).toBe(1));
++    service.registrar('40111222', 'DNI_MANUAL').subscribe(r => expect(r.estado).toBe('solo_entrenamientos'));
+     const req = http.expectOne('/api/asistencias/verificar-y-registrar');
+     expect(req.request.method).toBe('POST');
+     expect(req.request.body).toEqual({ dni: '40111222', metodoRegistro: 'DNI_MANUAL' });
+-    req.flush({ accesoPermitido: true, estadoAcceso: 'PERMITIDO', estadoRegistro: 'REGISTRADA', asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'ok', deudaTotal: 100, cuotasVencidas: 1 });
++    req.flush({ accesoPermitido: true, asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'ok', estado: 'solo_entrenamientos', verificado: true });
+   });
+ 
+   it('gets a player attendance history with optional filters', () => {
+@@ -47,3 +47,17 @@
+     req.flush([]);
+   });
+ });
++describe('AsistenciaService - metodo por defecto', () => {
++  it('sin metodo informado registra como DNI manual', () => {
++    TestBed.configureTestingModule({ imports: [HttpClientTestingModule] });
++    const service = TestBed.inject(AsistenciaService);
++    const http = TestBed.inject(HttpTestingController);
++
++    service.registrar('40111222').subscribe();
++
++    const req = http.expectOne('/api/asistencias/verificar-y-registrar');
++    expect(req.request.body).toEqual({ dni: '40111222', metodoRegistro: 'DNI_MANUAL' });
++    req.flush({ accesoPermitido: true, asistenciaRegistrada: true, yaRegistrada: false, mensaje: 'ok' });
++    http.verify();
++  });
++});
+diff --git a/src/app/shared/services/asistencia.service.ts b/src/app/shared/services/asistencia.service.ts
+--- a/src/app/shared/services/asistencia.service.ts
++++ b/src/app/shared/services/asistencia.service.ts
+@@ -2,8 +2,11 @@
+ import { Injectable, inject } from '@angular/core';
+ import { Observable } from 'rxjs';
+ 
+-export type EstadoRegistroAsistencia = 'REGISTRADA' | 'YA_REGISTRADA';
+-export interface IngresoResult { accesoPermitido: boolean; estadoAcceso: 'PERMITIDO'|'DENEGADO'; estadoRegistro: EstadoRegistroAsistencia; asistenciaRegistrada: boolean; yaRegistrada: boolean; mensaje: string; deudaTotal: number; cuotasVencidas: number; }
++// verificado=false: el Portal Administrativo no respondió y el ingreso quedó marcado para revisar (la deuda es desconocida).
++// estado es el que informa el Portal Administrativo (habilitado, solo_entrenamientos, inhabilitado, baja); nunca hay montos ni cuotas.
++// estadoRegistro: REGISTRADA / YA_REGISTRADA (ya había asistencia hoy) / NO_REGISTRADA (ingreso denegado: no se graba asistencia).
++export type EstadoRegistroAsistencia = 'REGISTRADA' | 'YA_REGISTRADA' | 'NO_REGISTRADA';
++export interface IngresoResult { accesoPermitido: boolean; estadoAcceso?: 'PERMITIDO'|'DENEGADO'|'SIN_VERIFICAR'; estadoRegistro?: EstadoRegistroAsistencia; asistenciaRegistrada: boolean; yaRegistrada: boolean; mensaje: string; verificado?: boolean; estado?: string | null; }
+ export interface AsistenciaHistorialItem {
+   idAsistencia: number;
+   idJugador: number | null;
+@@ -25,7 +28,7 @@
+   private readonly http = inject(HttpClient);
+   private readonly baseUrl = '/api/asistencias';
+ 
+-  registrar(dni: string, metodoRegistro: MetodoRegistro): Observable<IngresoResult> {
++  registrar(dni: string, metodoRegistro: MetodoRegistro = 'DNI_MANUAL'): Observable<IngresoResult> {
+     return this.http.post<IngresoResult>(`${this.baseUrl}/verificar-y-registrar`, { dni, metodoRegistro });
+   }
+ 
+diff --git a/src/app/shared/services/auth.service.spec.ts b/src/app/shared/services/auth.service.spec.ts
+--- a/src/app/shared/services/auth.service.spec.ts
++++ b/src/app/shared/services/auth.service.spec.ts
+@@ -25,6 +25,51 @@
+     http.verify();
+   });
+ 
++  // El token del login unico trae dos valores de rol: el id y el nombre.
++  describe('rol del token del login unico', () => {
++    const tokenConRoles = (roles: string[]) => {
++      const payload = { 'http://schemas.microsoft.com/ws/2008/06/identity/claims/role': roles };
++      const base64url = (valor: object) => btoa(JSON.stringify(valor)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
++      return `${base64url({ alg: 'HS256', typ: 'JWT' })}.${base64url(payload)}.firma`;
++    };
++
++    beforeEach(() => {
++      localStorage.clear();
++      sessionStorage.clear();
++      TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
++    });
++
++    afterEach(() => {
++      localStorage.clear();
++      sessionStorage.clear();
++    });
++
++    it('guarda el nombre del rol y no el id, para que el administrador vea la seleccion de portales', () => {
++      const service = TestBed.inject(AuthService);
++
++      expect(service.iniciarSesionConToken(tokenConRoles(['1', 'Administrador (Tesorero)']))).toBeTrue();
++
++      expect(service.getRol()).toBe('Administrador (Tesorero)');
++    });
++
++    it('si el token solo trae el id, lo usa', () => {
++      const service = TestBed.inject(AuthService);
++
++      expect(service.iniciarSesionConToken(tokenConRoles(['3']))).toBeTrue();
++
++      expect(service.getRol()).toBe('3');
++    });
++
++    it('corrige una sesion que ya estaba guardada con el id', () => {
++      const service = TestBed.inject(AuthService);
++      const token = tokenConRoles(['1', 'Administrador (Tesorero)']);
++      (service as any).storage?.setItem('jwt_token', token);
++      (service as any).storage?.setItem('user_rol', '1');
++
++      expect(service.getRol()).toBe('Administrador (Tesorero)');
++    });
++  });
++
+   it('clears a corrupt token instead of treating it as an authenticated session', () => {
+     TestBed.configureTestingModule({ providers: [provideHttpClient()] });
+     const service = TestBed.inject(AuthService);
+diff --git a/src/app/shared/services/auth.service.sso.spec.ts b/src/app/shared/services/auth.service.sso.spec.ts
+--- a/src/app/shared/services/auth.service.sso.spec.ts
++++ b/src/app/shared/services/auth.service.sso.spec.ts
+@@ -0,0 +1,63 @@
++import { TestBed } from '@angular/core/testing';
++import { provideHttpClient } from '@angular/common/http';
++import { AuthService } from './auth.service';
++
++const ROL = 'http://schemas.microsoft.com/ws/2008/06/identity/claims/role';
++
++function token(payload: Record<string, unknown>): string {
++  const codificar = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
++  return `${codificar({ alg: 'HS256', typ: 'JWT' })}.${codificar(payload)}.firma`;
++}
++
++describe('AuthService con la sesión del Portal Administrativo', () => {
++  let service: AuthService;
++  const enUnaHora = Math.floor(Date.now() / 1000) + 3600;
++
++  beforeEach(() => {
++    localStorage.clear();
++    TestBed.configureTestingModule({ providers: [provideHttpClient()] });
++    service = TestBed.inject(AuthService);
++  });
++
++  it('inicia sesión con un token de un rol deportivo', () => {
++    expect(service.iniciarSesionConToken(token({ [ROL]: 'Coordinador', exp: enUnaHora }))).toBeTrue();
++    expect(service.getRol()).toBe('Coordinador');
++    expect(service.estaAutenticado()).toBeTrue();
++  });
++
++  it('elige el rol que reconoce cuando el token trae varios', () => {
++    const jwt = token({ [ROL]: ['1', 'Administrador (Tesorero)'], exp: enUnaHora });
++    expect(service.iniciarSesionConToken(jwt)).toBeTrue();
++    expect(service.getRoleId()).toBe(1);
++  });
++
++  it('reconoce los roles con tilde que trae el token (el payload es UTF-8)', () => {
++    for (const [rol] of [['Médico'], ['Director Técnico'], ['Preparador Físico']] as const) {
++      localStorage.clear();
++      const crudo = new TextEncoder().encode(JSON.stringify({ [ROL]: rol, exp: enUnaHora }));
++      const b64 = btoa(String.fromCharCode(...crudo)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
++      expect(service.iniciarSesionConToken(`aaa.${b64}.firma`)).withContext(rol).toBeTrue();
++      expect(service.getRol()).toBe(rol);
++    }
++  });
++
++  it('rechaza un token vencido', () => {
++    expect(service.iniciarSesionConToken(token({ [ROL]: 'Coordinador', exp: 1 }))).toBeFalse();
++    expect(service.getToken()).toBeNull();
++  });
++
++  it('rechaza un token sin un rol de este portal (por ejemplo el Administrador del Administrativo)', () => {
++    expect(service.iniciarSesionConToken(token({ [ROL]: '2', exp: enUnaHora }))).toBeFalse();
++    expect(service.getToken()).toBeNull();
++  });
++
++  it('rechaza un texto que no es un token', () => {
++    expect(service.iniciarSesionConToken('esto no es un token')).toBeFalse();
++  });
++
++  it('si el rol guardado falta, lo toma del token aunque traiga varios, y prefiere el nombre al id', () => {
++    service.iniciarSesionConToken(token({ [ROL]: ['1', 'Administrador (Tesorero)'], exp: enUnaHora }));
++    localStorage.removeItem('user_rol');
++    expect(service.getRol()).toBe('Administrador (Tesorero)');
++  });
++});
+diff --git a/src/app/shared/services/auth.service.ts b/src/app/shared/services/auth.service.ts
+--- a/src/app/shared/services/auth.service.ts
++++ b/src/app/shared/services/auth.service.ts
+@@ -2,6 +2,7 @@
+ import { HttpClient } from '@angular/common/http';
+ import { Observable, tap } from 'rxjs';
+ import { Capability, RoleId, hasCapability, normalizeRole, roleIdForRole } from '../../core/auth/roles';
++import { PORTALES } from '../../core/auth/portales.config';
+ 
+ @Injectable({
+   providedIn: 'root'
+@@ -39,6 +40,22 @@
+     );
+   }
+ 
++  // Inicia la sesión con el token que emitió el Portal Administrativo (el login es único). Devuelve false si el token
++  // venció o no trae un rol de este portal.
++  iniciarSesionConToken(token: string): boolean {
++    try {
++      const payload = this.decodeTokenPayload(token);
++      if (typeof payload['exp'] === 'number' && payload['exp'] * 1000 <= Date.now()) return false;
++      const rol = this.elegirRol(payload);
++      if (!rol) return false;
++      this.storage?.setItem('jwt_token', token);
++      this.storage?.setItem('user_rol', rol);
++      return true;
++    } catch {
++      return false;
++    }
++  }
++
+   getToken(): string | null {
+     return this.storage?.getItem('jwt_token') ?? null;
+   }
+@@ -46,6 +63,16 @@
+   getRol(): string | null {
+     const rolLocal = this.storage?.getItem('user_rol');
+     if (rolLocal && rolLocal !== 'undefined' && rolLocal !== 'null') {
++      // Una sesion guardada con el id del rol ("1") se corrige con el nombre que trae el mismo token.
++      if (/^\d+$/.test(rolLocal.trim())) {
++        const token = this.getToken();
++        if (token) {
++          try {
++            const rolDelToken = this.elegirRol(this.decodeTokenPayload(token));
++            if (rolDelToken) return rolDelToken;
++          } catch { /* se usa el valor guardado */ }
++        }
++      }
+       return rolLocal;
+     }
+ 
+@@ -53,11 +80,7 @@
+     const token = this.getToken();
+     if (token) {
+       try {
+-        const payload = this.decodeTokenPayload(token);
+-        return payload['http://schemas.microsoft.com/ws/2008/06/identity/claims/role']
+-          || payload['role']
+-          || payload['rol']
+-          || null;
++        return this.elegirRol(this.decodeTokenPayload(token));
+       } catch {
+         return null;
+       }
+@@ -74,6 +97,7 @@
+   }
+ 
+   logout(): void {
++    this.cerrarSesionEnElAdministrativo();
+     this.storage?.removeItem('jwt_token');
+     this.storage?.removeItem('user_rol');
+   }
+@@ -117,11 +141,32 @@
+     return typeof localStorage === 'undefined' ? null : localStorage;
+   }
+ 
++  // El login es unico: cerrar sesion aca tambien invalida el token en el Portal Administrativo (y con el, en los dos portales).
++  private cerrarSesionEnElAdministrativo(): void {
++    const token = this.getToken();
++    if (!token || typeof fetch === 'undefined') return;
++    try {
++      fetch(`${PORTALES.administrativoApi}/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, keepalive: true }).catch(() => undefined);
++    } catch { /* si no hay conexion, la sesion local se cierra igual */ }
++  }
++
++  // El token compartido puede traer varios roles (por ejemplo el número del Administrativo y el nombre del rol deportivo):
++  // se toma el primero que este portal reconoce.
++  private elegirRol(payload: Record<string, any>): string | null {
++    const crudo = payload['http://schemas.microsoft.com/ws/2008/06/identity/claims/role'] ?? payload['role'] ?? payload['rol'];
++    const candidatos: unknown[] = Array.isArray(crudo) ? crudo : [crudo];
++    const validos = candidatos.filter((r): r is string => typeof r === 'string' && normalizeRole(r) !== null);
++    // El token del login unico trae el id del rol ("1") y su nombre ("Administrador (Tesorero)"): se prefiere el nombre,
++    // que es lo que comparan y muestran las pantallas (boton de Seleccion de Portales, menu Staff, nombre en la barra).
++    return validos.find((r) => !/^\d+$/.test(r.trim())) ?? validos[0] ?? null;
++  }
++
+   private decodeTokenPayload(token: string): Record<string, any> {
+     const encoded = token.split('.')[1];
+     if (!encoded) throw new Error('Invalid JWT');
+     const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(encoded.length / 4) * 4, '=');
+-    return JSON.parse(atob(base64));
++    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
++    return JSON.parse(new TextDecoder().decode(bytes));
+   }
+ }
+ 

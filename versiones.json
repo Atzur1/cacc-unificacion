@@ -1,16 +1,16 @@
 {
-  "descripcion": "Versiones de cada repo contra las que se probaron los parches. Si aplican mal, alguno cambio.",
+  "descripcion": "Versiones de cada repo contra las que se probo la unificacion. El Deportivo se usa SIN modificar: si otra version falla, esa version cambio un contrato.",
   "nuestro": {
-    "repo": "Atzur1/Sistema-Administrativo---CACC",
+    "repo": "Sistema-Administrativo---CACC (GitLab del equipo)",
     "rama": "main",
-    "commit": "con la regla de nombres (PR feat/nombres-en-formato-propio) y los cargos de alta (f88904e) mergeados",
-    "nota": "Estado probado el 2026-10-20: 118 verificaciones sin fallas. Si cambia, confirmar con git log."
+    "nota": "Probado con main despues de aceptar el PR 'Ingreso al club decidido por el Administrativo (contrato v1)': trae IntegracionIngresosController, las migraciones V20261201_01 y V20261202_01 y la entrega de sesion a /__sso. armar.ps1 se niega a seguir si falta ese controlador."
   },
   "ellos": {
-    "repo": "NejoCHZ/App-Club-Atletico-Camioneros",
-    "rama": "main (afa4e60) para los parches; el PR #22 (Atzur1:feat/base-unificada) ya trae todo",
-    "commit": "afa4e60 / PR #22 en 271cd0a4",
-    "nota": "Los parches se probaron sobre el main del 2026-10-15. Con el PR #22 aceptado (o con un clon de su rama) armar.ps1 y manual.ps1 omiten el parche."
+    "repo": "App-Club-Atletico-Camioneros (GitLab de ellos)",
+    "rama": "main",
+    "commit": "4b2e9df (18/11/2026)",
+    "nota": "Se usa tal cual, sin parches. Al publicar en su GitLab se fija un TAG por version y se corre el banco (scripts/probar.ps1) contra cada tag antes de actualizar."
   },
-  "base": "ClubCamionerosUnificadaV2 (script del 2026-10-18)"
+  "gateway": "gateway/CaccGateway (.NET 9, YARP). Version = la de este repositorio.",
+  "base": "ClubCamionerosUnificadaV2 (script del 2026-10-18) + las migraciones de database/migrations del repo del Administrativo, que aplica su API al arrancar (en produccion, como paso aparte: ver docker/LEEME.md)"
 }

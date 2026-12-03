@@ -1,3 +1,5 @@
+> **REEMPLAZADO (diciembre de 2026).** Este documento describe la forma anterior de la unificación (parches al código del Deportivo). Lo vigente está en [`arquitectura.md`](arquitectura.md). Se conserva solo como historia.
+
 # Parche definitivo para el Portal Deportivo
 
 Resuelve los 10 puntos de `hallazgos-otro-equipo.md` y deja al QR consultando la deuda al Portal Administrativo. Son dos parches
