@@ -41,6 +41,26 @@ public sealed class AdministrativoCliente
         EnviarAsync(HttpMethod.Post, "api/integracion/v1/jugadores", autorizacion,
             JsonSerializer.Serialize(new { dni, nombre, apellido, genero, fechaNacimiento, idCategoria }, Json), ct);
 
+    // Estado de muchos jugadores a la vez (para los listados). Devuelve null si el Administrativo no responde o responde algo que no es suyo;
+    // los DNI que no son de un jugador de su alcance simplemente no figuran. Nunca hay montos: solo el estado.
+    public async Task<Dictionary<string, string>?> EstadoPorLoteAsync(IReadOnlyCollection<string> dnis, string? autorizacion, CancellationToken ct)
+    {
+        var resultado = new Dictionary<string, string>();
+        const int maximoPorPedido = 500;
+        foreach (var tanda in dnis.Chunk(maximoPorPedido))
+        {
+            var r = await EnviarAsync(HttpMethod.Post, "api/integracion/v1/estado-deuda/lote", autorizacion,
+                JsonSerializer.Serialize(new { dnis = tanda }, Json), ct);
+            if (r.Resultado != ResultadoLlamada.Ok || r.Cuerpo?["items"] is not JsonArray items) return null;
+            foreach (var item in items)
+            {
+                string? dni = item?["dni"]?.GetValue<string>(), estado = item?["estado"]?.GetValue<string>();
+                if (dni is not null && estado is not null) resultado[dni] = estado;
+            }
+        }
+        return resultado;
+    }
+
     // Baja lógica (HU-057): la registra el Administrativo con su origen y responsable; no se borra nada.
     public Task<RespuestaLlamada> DarDeBajaAsync(int idJugador, DateOnly fecha, string? autorizacion, CancellationToken ct) =>
         EnviarAsync(HttpMethod.Post, $"api/integracion/v1/jugadores/{idJugador}/baja", autorizacion,

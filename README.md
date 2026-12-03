@@ -30,7 +30,7 @@ Requisitos: .NET SDK 9 o superior, `sqlcmd`, SQL Server local con autenticación
    (alcanza para probar las APIs y el gateway).
 3. Probar:
    ```powershell
-   .\scripts\probar.ps1 -Base ClubCamionerosUnificadaV2_Prueba          # APIs + gateway (56 comprobaciones)
+   .\scripts\probar.ps1 -Base ClubCamionerosUnificadaV2_Prueba          # APIs + gateway (71 comprobaciones)
    cd pruebas\navegador; npm ci; node recorrido.mjs                      # navegador real (Edge): login, portales, Deportivo
    ```
    Esperá un minuto entre una y otra: la API limita los inicios de sesión a 10 por minuto por IP.

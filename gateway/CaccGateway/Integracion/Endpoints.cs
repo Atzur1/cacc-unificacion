@@ -14,6 +14,10 @@ public static class Endpoints
 
     public static void Mapear(WebApplication app)
     {
+        // Listado y ficha: se muestran con el estado de cuota del Administrativo, no con el calculo propio del Deportivo.
+        app.MapGet("/api/jugadores", ListadosConEstado.Reenviar).RequireAuthorization();
+        app.MapGet("/api/jugadores/{id:int}", ListadosConEstado.Reenviar).RequireAuthorization();
+        app.MapGet("/api/categorias/{id:int}/jugadores", ListadosConEstado.Reenviar).RequireAuthorization();
         app.MapPost("/api/jugadores", AltaJugador).RequireAuthorization();
         app.MapDelete("/api/jugadores/{id:int}", BajaJugador).RequireAuthorization();
         app.MapPost("/api/asistencias/verificar-y-registrar", VerificarYRegistrar).RequireAuthorization();

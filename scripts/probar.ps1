@@ -3,12 +3,14 @@
 param(
     [string]$Administrativo = 'http://localhost:5318',
     [string]$Gateway = 'http://localhost:5200',
+    # API del Deportivo, sin pasar por el gateway: solo para comparar lo que mostraria por su cuenta.
+    [string]$Deportivo = 'http://localhost:5319',
     [string]$Base = 'ClubCamionerosUnificadaV3_Prueba',
     [string]$Servidor = 'localhost',
     [string]$Clave = 'Camioneros.Test.2026!'
 )
 Add-Type -AssemblyName System.Net.Http
-$A = $Administrativo; $G = $Gateway
+$A = $Administrativo; $G = $Gateway; $D = $Deportivo
 $res = New-Object System.Collections.Generic.List[object]
 
 # Credencial de sistema de la API de integracion (HU-055): la genera armar.ps1 en trabajo\clave-integracion.txt.
@@ -153,7 +155,7 @@ function EstadoApi($dni) { $r = Llamar 'GET' "$A/api/integracion/v1/estado-deuda
 $DniBeca = "47$n"; $DniInsc = "48$n"; $DniNuevo = "49$n"
 
 # Beca: la cuota vencida quedo en $0 por la bonificacion. No hay nada que pagar, asi que esta al dia.
-$caso = AltaCaso $DniBeca 'Becado'
+$caso = AltaCaso $DniBeca 'Becado'; $idBeca = $caso.id
 Chk 'EstadoDeportivo' 'alta del jugador del caso beca' (($caso.s -in 200, 201) -and $caso.id -gt 0) "HTTP $($caso.s)"
 SinCargos $caso.id
 SQ "INSERT PAGOS(FK_id_jugador,monto_base,monto_final,fecha_vencimiento,estado,concepto) VALUES ($($caso.id),85000,0,'$(& $f $p1)',0,'Cuota')" | Out-Null
@@ -178,11 +180,50 @@ SinCargos $caso.id
 $r = Llamar 'GET' "$A/api/integracion/v1/estado-deuda/dni/$DniNuevo" $T; $e = if ($r.s -eq 200) { $r.b | ConvertFrom-Json } else { $null }
 Chk 'EstadoDeportivo' 'sin cuotas todavia, la API responde 200 con estado habilitado' ($r.s -eq 200 -and $e.estado -eq 'habilitado' -and $e.accesoPermitido) "HTTP $($r.s) $(Corto $r.b)"
 
+Write-Host '--- 3d. Listado y ficha del Deportivo: el estado de cuota es el del Administrativo' -ForegroundColor Cyan
+# El Deportivo toma el estado de VISTA_ESTADO_DEUDA (una vista de la base que copia las reglas del Administrativo); el gateway lo reemplaza
+# por el de la API. Hoy tienen que coincidir: si una prueba falla aca, la vista y las reglas de la API se desviaron.
+function EstadoEnListado($token, $base, $dni) {
+    $r = Llamar 'GET' "$base/api/jugadores" $token
+    if ($r.s -ne 200) { return "HTTP $($r.s)" }
+    foreach ($i in ($r.b | ConvertFrom-Json)) { if ($i.dni -eq $dni) { return [string]$i.estadoCuota } }
+    return 'no figura'
+}
+$casos = @(
+    @{ n = 'con beca (cuota en $0)'; dni = $DniBeca; esperado = 'AL D.A' },
+    @{ n = 'inscripcion impaga + 1 cuota vencida (solo entrenamientos)'; dni = $DniInsc; esperado = '^PENDIENTE$' },
+    @{ n = 'con 2 cuotas vencidas'; dni = $DniB; esperado = '^INHABILITADO$' }
+)
+foreach ($caso in $casos) {
+    $porGateway = EstadoEnListado $T $G $caso.dni
+    $directo = EstadoEnListado $T $D $caso.dni
+    Chk 'Listado' "$($caso.n): el listado por el gateway muestra el estado del Administrativo" ($porGateway -match $caso.esperado) "gateway=$porGateway"
+    Chk 'Listado' "$($caso.n): coincide con lo que muestra el Deportivo por su cuenta (la vista)" ($porGateway -eq $directo) "gateway=$porGateway directo=$directo"
+}
+$r = Llamar 'GET' "$G/api/jugadores/$idBeca" $T; $ficha = if ($r.s -eq 200) { $r.b | ConvertFrom-Json } else { $null }
+Chk 'Listado' 'la ficha tambien muestra el estado del Administrativo' ($r.s -eq 200 -and [string]$ficha.estadoCuota -match 'AL D.A') "HTTP $($r.s) estado=$($ficha.estadoCuota)"
+Chk 'Listado' 'el resto de la ficha llega intacto (nombre, DNI, categoria)' ($ficha.dni -eq $DniBeca -and $ficha.nombre -eq 'Caso' -and $ficha.idCategoria -eq 3) "dni=$($ficha.dni) nombre=$($ficha.nombre) categoria=$($ficha.idCategoria)"
+$r = Llamar 'GET' "$G/api/jugadores" $TD
+$lista = if ($r.s -eq 200) { @($r.b | ConvertFrom-Json) } else { @() }
+Chk 'Listado' 'el Director Tecnico ve solo su categoria' ($r.s -eq 200 -and $lista.Count -gt 0 -and @($lista | Where-Object { $_.idCategoria -ne 3 }).Count -eq 0) "HTTP $($r.s) jugadores=$($lista.Count)"
+$r = Llamar 'GET' "$G/api/jugadores/999999" $T; Chk 'Listado' 'una ficha inexistente sigue siendo 404' ($r.s -eq 404) "HTTP $($r.s)"
+
 Write-Host '--- 4. Baja' -ForegroundColor Cyan
 $r = Llamar 'DELETE' "$G/api/jugadores/$id" $TM; Chk 'Baja' 'la medica no puede dar de baja (403)' ($r.s -eq 403) "HTTP $($r.s)"
 $r = Llamar 'DELETE' "$G/api/jugadores/$id" $T; Chk 'Baja' 'la baja se registra (200)' ($r.s -eq 200) "HTTP $($r.s) $(Corto $r.b)"
 Chk 'Baja' 'es baja logica: el jugador sigue en la base, inactivo y con fecha' ((SQ "SELECT CAST(activo AS varchar)+'/'+CASE WHEN fecha_baja IS NULL THEN 'sinfecha' ELSE 'confecha' END FROM JUGADORES WHERE PK_id_jugador=$id") -eq '0/confecha') ''
 $r = Llamar 'DELETE' "$G/api/jugadores/999999" $T; Chk 'Baja' 'jugador inexistente: 404' ($r.s -eq 404) "HTTP $($r.s) $(Corto $r.b)"
+# Un jugador dado de baja no debe figurar en los listados. El Deportivo sin modificar no filtra por "activo", asi que sin el gateway seguiria apareciendo.
+$estadoBaja = EstadoEnListado $T $G $DniA
+$directoBaja = EstadoEnListado $T $D $DniA
+Chk 'Listado' 'el Deportivo por su cuenta sigue mostrando al jugador dado de baja (por eso el gateway lo oculta)' ($directoBaja -match 'AL D.A') "directo=$directoBaja"
+Chk 'Listado' 'por el gateway el jugador dado de baja no figura en el listado' ($estadoBaja -eq 'no figura') "gateway=$estadoBaja"
+$r = Llamar 'GET' "$G/api/categorias/3/jugadores" $T
+Chk 'Listado' 'ni en el plantel de su categoria' ($r.s -eq 200 -and $r.b -notmatch $DniA) "HTTP $($r.s)"
+$r = Llamar 'GET' "$D/api/categorias/3/jugadores" $T
+Chk 'Listado' 'aunque el plantel del Deportivo por su cuenta si lo incluye' ($r.s -eq 200 -and $r.b -match $DniA) "HTTP $($r.s)"
+$r = Llamar 'GET' "$G/api/jugadores/$id" $T; $fichaBaja = if ($r.s -eq 200) { $r.b | ConvertFrom-Json } else { $null }
+Chk 'Listado' 'la ficha de un dado de baja sigue disponible y dice BAJA' ($r.s -eq 200 -and [string]$fichaBaja.estadoCuota -eq 'BAJA') "HTTP $($r.s) estado=$($fichaBaja.estadoCuota)"
 $r = Llamar 'POST' "$G/api/asistencias/verificar-y-registrar" $T @{ dni = $DniA; metodoRegistro = 'DNI_MANUAL' }; Chk 'QR' 'jugador dado de baja ya no entra (422)' ($r.s -eq 422) "HTTP $($r.s) $(Corto $r.b)"
 
 Write-Host '--- 5. Revocacion de acceso' -ForegroundColor Cyan

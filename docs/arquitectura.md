@@ -34,6 +34,7 @@ conecta los dos sistemas vive en dos lugares: el repo del Administrativo (las re
 | `GET /`, `GET /login` | Redirige al login único. |
 | `/api/auth/*` | 410: el inicio de sesión es único. |
 | `GET /__sso` | Recibe la sesión del login único y manda al rol a su pantalla. |
+| `GET /api/jugadores`, `GET /api/jugadores/{id}`, `GET /api/categorias/{id}/jugadores` | Reenvía la respuesta del Deportivo con dos retoques. (1) `estadoCuota` pasa a ser el de la API del Administrativo (`AL DÍA`, `PENDIENTE` = solo entrenamientos, `INHABILITADO`, `BAJA`): el Deportivo lo toma de `VISTA_ESTADO_DEUDA`, una vista de la base que copia las reglas del Administrativo y que hoy coincide, pero es un puente transitorio. (2) **Los jugadores dados de baja no figuran en los listados**: el Deportivo nunca filtra por `activo` y los seguiría mostrando como "al día". La ficha de un dado de baja sigue disponible y dice `BAJA`. Si el Administrativo no responde, el listado conserva lo del Deportivo (y los dados de baja vuelven a verse). |
 | `POST /api/jugadores` | Exige género y categoría (400). Alta en **dos pasos**: (1) la API del Administrativo crea persona y jugador con inscripción y cuota; (2) el `PUT` del Deportivo, sin modificar, completa club, posición, apto físico y tutor. Si el segundo paso falla, responde **207**: el jugador existe y hay que completar su ficha. Un DNI que ya es de un jugador responde 409. |
 | `DELETE /api/jugadores/{id}` | Nunca llega al borrado físico del Deportivo: se registra una **baja lógica** en el Administrativo (HU-057). |
 | `POST /api/asistencias/verificar-y-registrar` | Lo resuelve la API del Administrativo (`/api/integracion/v1/ingresos`): valida la firma del QR, consulta la deuda y registra la asistencia solo si el jugador puede entrar. Sin respuesta del Administrativo → 503 y nadie entra. El personal (staff) entra sin consulta de deuda. La respuesta trae el estado, nunca montos. |
@@ -79,9 +80,16 @@ auditoría de `PERSONAS`, y no manda el género, que la base exige. Si algún d�
 
 | Prueba | Qué cubre | Cuántas |
 |---|---|---|
-| `scripts\probar.ps1` | Con las APIs y el gateway reales: login único, alta, QR y deuda, estado deportivo (HU-062), baja, revocación, traspaso de sesión | 56 |
+| `scripts\probar.ps1` | Con las APIs y el gateway reales: login único, alta, QR y deuda, estado deportivo (HU-062), baja, revocación, traspaso de sesión | 71 |
 | `pruebas\navegador\recorrido.mjs` | En Edge real: SuperAdmin elige portal y pasa al Deportivo, médica y DT entran directo, Administrador no toca el Deportivo, cerrar sesión, selección de portales | 21 |
 | `ApiGestion.Tests` (repo del Administrativo) | Incluye 29 pruebas del endpoint de ingresos y del QR | 1074 |
 | `ng test` (repo del Administrativo) | Frontend del Administrativo | 778 |
 
 Cómo correrlas: ver el `README.md`.
+
+## Cosas del Deportivo que conviene pedirles más adelante (opcional, sin urgencia)
+
+El gateway las resuelve, pero un cambio chico de su lado las resolvería en el origen y simplificaría el gateway:
+1. **Filtrar `j.activo = 1`** en sus consultas de jugadores (`JugadorDao` y `CategoriaDao`). Hoy los dados de baja siguen apareciendo en sus listados, en el plantel de cada categoría, en las búsquedas y en sus contadores (el gateway solo cubre el listado general y el plantel).
+2. **Informar usuario y sistema a la base** al abrir cada conexión (`sp_set_session_context`): hoy lo que escribe su API queda en la auditoría sin responsable.
+3. **Revalidar la sesión** (`token_version`) en su API, y **no usar `OUTPUT` sin `INTO`** en las altas (falla con los triggers de auditoría de nuestra base).
